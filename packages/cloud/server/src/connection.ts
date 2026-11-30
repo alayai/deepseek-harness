@@ -17,6 +17,19 @@ export class CloudConnection {
   private viewers = 0
   private readonly pending = new Set<Promise<CloudValue>>()
 
+  // Service-level failures must not invalidate an otherwise healthy login.
+  // Unknown 5xx responses still suspend the session below.
+  private static readonly nonSessionFailures = new Set([
+    'WORKER_UNAVAILABLE', 'DESKTOP_UNAVAILABLE', 'SERVICE_NOT_ENABLED',
+    'AGENT_UNAVAILABLE', 'WORKER_FILE_PROTOCOL_UNAVAILABLE',
+    'SANDBOX_POOL_FULL',
+    'STORAGE_UNAVAILABLE', 'STORAGE_SCAN_BUSY', 'STORAGE_SCAN_UNAVAILABLE',
+    'UPLOAD_FINALIZE_FAILED', 'ASYNC_SCAN_DISABLED',
+  ])
+  // These deny a particular action. Membership revocation, CSRF and unrecognized
+  // access failures still invalidate the current authority.
+  private static readonly operationDenied = new Set(['FORBIDDEN', 'OWNER_REQUIRED', 'UPLOAD_OWNER_REQUIRED', 'INVITATION_IDENTITY_MISMATCH'])
+
   constructor(private readonly drain: (signal: AbortSignal) => Promise<void>, private readonly authenticate = nativeLogin) {}
 
   /** Return a stable display snapshot with no secrets.
@@ -108,9 +121,10 @@ export class CloudConnection {
       if (!this.current(request.epoch) || this.snapshot().mode !== 'cloud') throw new CloudApiError('STALE_CLOUD_RESULT', 409)
       return value
     } catch (error) {
-      const unavailableFeature = error instanceof CloudApiError && error.status === 503 &&
-        ['WORKER_UNAVAILABLE', 'DESKTOP_UNAVAILABLE', 'SERVICE_NOT_ENABLED'].includes(error.code)
-      if (this.current(request.epoch) && !unavailableFeature
+      const operationFailure = error instanceof CloudApiError && (
+        (error.status === 503 && CloudConnection.nonSessionFailures.has(error.code)) ||
+        (error.status === 403 && CloudConnection.operationDenied.has(error.code)))
+      if (this.current(request.epoch) && !operationFailure
         && (!(error instanceof CloudApiError) || error.status === 401 || error.status === 403 || error.status >= 500)) {
         this.suspend(error instanceof CloudApiError ? error.code : 'CONNECTION_LOST')
       }

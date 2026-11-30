@@ -78,11 +78,37 @@ describe('Host-owned cloud target', () => {
     await expect(cloud.request(request(cloud))).resolves.toEqual([])
     expect(fetcher.mock.calls.filter(([input]) => inputUrl(input).endsWith('/desktops'))).toHaveLength(1)
   })
+  it.each(['STORAGE_SCAN_UNAVAILABLE', 'STORAGE_SCAN_BUSY', 'STORAGE_UNAVAILABLE', 'UPLOAD_FINALIZE_FAILED',
+    'AGENT_UNAVAILABLE', 'WORKER_FILE_PROTOCOL_UNAVAILABLE', 'SANDBOX_POOL_FULL'])(
+    'keeps the cloud session active for retryable storage failure %s', async (code) => {
+      const { cloud } = fixture({ fetcher: async input =>
+        inputUrl(input).endsWith('/server-info') || inputUrl(input).endsWith('/me')
+          ? new Response(JSON.stringify({ data: policy }))
+          : new Response(JSON.stringify({ error: { code } }), { status: 503 }) })
+      await connected(cloud)
+      await expect(cloud.request({ ...request(cloud), method: 'POST', path: '/tenants/t/workspaces/w/uploads/id/complete' }))
+        .rejects.toMatchObject({ code })
+      expect(cloud.snapshot().mode).toBe('cloud')
+    },
+  )
   it('does not turn ordinary validation rejection into a login reset', async () => {
     const { cloud } = fixture({ fetcher: async input => (inputUrl(input).endsWith('/server-info') || inputUrl(input).endsWith('/me')) ? new Response(JSON.stringify({ data: policy })) : new Response(JSON.stringify({ error: { code: 'VERSION_CONFLICT' } }), { status: 409 }) })
     await connected(cloud)
     await expect(cloud.request(request(cloud))).rejects.toMatchObject({ status: 409 })
     expect(cloud.snapshot().mode).toBe('cloud')
+  })
+  it.each([
+    [403, 'FORBIDDEN', 'cloud'], [403, 'UPLOAD_OWNER_REQUIRED', 'cloud'],
+    [403, 'MEMBER_DISABLED', 'cloud-suspended'], [403, 'CSRF_REJECTED', 'cloud-suspended'],
+    [401, 'STORAGE_SCAN_BUSY', 'cloud-suspended'], [503, 'UPSTREAM_FAILURE', 'cloud-suspended'],
+  ] as const)('handles %i %s as %s', async (status, code, mode) => {
+    const { cloud } = fixture({ fetcher: async input => inputUrl(input).endsWith('/files')
+      ? Response.json({ error: { code } }, { status }) : Response.json({ data: policy }) })
+    await connected(cloud)
+    const epoch = cloud.snapshot().epoch
+    await expect(cloud.request({ ...request(cloud), path: '/tenants/t/workspaces/w/runtimes/r/files', method: 'POST' })).rejects.toMatchObject({ code })
+    expect(cloud.snapshot().mode).toBe(mode)
+    if (mode === 'cloud') await expect(cloud.request({ ...request(cloud), epoch })).resolves.toBeDefined()
   })
   it('keeps local blocked when logout revocation cannot be confirmed', async () => {
     const { cloud } = fixture({ fetcher: async input => inputUrl(input).endsWith('/auth/logout') ? new Response('', { status: 503 }) : new Response(JSON.stringify({ data: policy })) })

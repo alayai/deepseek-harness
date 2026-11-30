@@ -50,18 +50,18 @@ type UploadState = {
   context: string
   status: 'checking' | 'uploading' | 'finalizing' | 'failed' | 'cancelled' | 'completed' | 'different'
         | 'expired' | 'scanUnavailable' | 'scanBlocked' | 'scanLimit' | 'unconfirmed'
-        | 'scanQueued' | 'scanning' | 'scanFailed' | 'scanSubmit' | 'scanCheck'
+        | 'scanQueued' | 'scanning' | 'scanFailed' | 'scanSubmit' | 'scanCheck' | 'transferNetwork'
   uploaded: number
   total: number
   pending?: PendingUpload | undefined
   completion?: { kind: 'uploads' | 'multipart'; objectId: string } | undefined
 }
-type PendingUpload = Omit<UploadReceipt, 'fingerprint'> & { fingerprint?: string; source?: File }
+type PendingUpload = Omit<Exclude<UploadReceipt, { kind: 'uploads' }>, 'fingerprint' | 'kind'> & { fingerprint?: string; source?: File; kind?: 'uploads' | undefined }
 const UPLOAD_STATUS = {
   checking: 'uploadChecking', uploading: 'uploadProgress', finalizing: 'uploadFinalizing', failed: 'uploadFailed',
   cancelled: 'uploadCancelled', completed: 'uploadCompleted', different: 'uploadDifferent', expired: 'uploadExpired',
   scanUnavailable: 'uploadScanUnavailable', scanBlocked: 'uploadScanBlocked', scanLimit: 'uploadScanLimit',
-  unconfirmed: 'uploadUnconfirmed',
+  unconfirmed: 'uploadUnconfirmed', transferNetwork: 'uploadTransferNetwork',
   scanQueued: 'asyncQueued', scanning: 'asyncScanning', scanFailed: 'asyncFailed', scanSubmit: 'asyncReady', scanCheck: 'asyncUnconfirmed',
 } as const
 const terminalUpload = (state: UploadState | undefined) =>
@@ -228,8 +228,10 @@ export function CloudPanel({
       const advertised = z.object({ maxBytes: z.number().int().positive().max(256 * 1024 ** 2) }).safeParse(record(info).multipartScan)
       setUploadIdentity({ context: uploadContext, scope, ...(advertised.success ? { asyncMax: advertised.data.maxBytes } : {}) })
       if (pending !== undefined) setUploadState(previous => previous?.context === uploadContext
-        ? previous : { context: uploadContext, status: pending.asyncScan ? 'scanCheck' : 'cancelled', pending,
-          uploaded: pending.publicationReady ? pending.size : 0, total: pending.size })
+        ? previous : pending.kind === 'uploads'
+          ? { context: uploadContext, status: 'unconfirmed', pending, completion: { kind: 'uploads', objectId: pending.objectId }, uploaded: pending.size, total: pending.size }
+          : { context: uploadContext, status: pending.asyncScan ? 'scanCheck' : 'cancelled', pending,
+            uploaded: pending.publicationReady ? pending.size : 0, total: pending.size })
     }).catch(() => {
       if (live) setUploadIdentity({ context: uploadContext, scope: null })
     })
@@ -470,7 +472,7 @@ export function CloudPanel({
       if (!valid()) return
       if (error instanceof CloudRequestFailure && error.message === 'PARTS_INCOMPLETE' && method === 'POST') {
         const { publicationReady: _ready, ...resume } = pending
-        if (resume.fingerprint) saveUploadReceipt({ ...resume, fingerprint: resume.fingerprint })
+        if (resume.fingerprint) saveUploadReceipt({ ...resume, kind: undefined, fingerprint: resume.fingerprint })
         show('cancelled', resume)
       } else show('scanCheck')
     }
@@ -479,8 +481,8 @@ export function CloudPanel({
     const generation = uploadGeneration.current
     const current = () => taskCurrent() && generation === uploadGeneration.current && activeUpload.current === uploadContext
     const selected = file
-    if (selected === undefined || terminalUpload(uploadState) || !current()) return
-    const contentType = selected.type || 'application/octet-stream'
+    if ((!selected && !uploadState?.completion) || terminalUpload(uploadState) || !current()) return
+    const contentType = selected?.type || 'application/octet-stream'
     const controller = new AbortController()
     transfer.current = controller
     const guard = () => {
@@ -488,7 +490,8 @@ export function CloudPanel({
       if (!current()) throw new DOMException('Upload context changed', 'AbortError')
     }
     const pending = uploadState?.pending
-    let state: UploadState = { context: uploadContext, status: 'uploading', uploaded: uploadState?.uploaded ?? 0, total: pending?.size ?? selected.size,
+    const size = pending?.size ?? selected?.size ?? 0
+    let state: UploadState = { context: uploadContext, status: 'uploading', uploaded: uploadState?.uploaded ?? 0, total: size,
       pending, completion: uploadState?.completion }
     const update = (patch: Partial<UploadState>) => {
       state = { ...state, ...patch }
@@ -496,18 +499,27 @@ export function CloudPanel({
     }
     let completed: CloudValue
     try {
-      if (state.completion === undefined && pending === undefined && selected.size <= MULTIPART_THRESHOLD) {
+      if (selected && state.completion === undefined && pending === undefined && selected.size <= MULTIPART_THRESHOLD) {
         update({ status: 'uploading' })
         const upload = record(await request(base + '/uploads', 'POST', { filename: selected.name, contentType, size: selected.size, ...(folderId ? { folderId } : {}) }))
         guard()
         const objectId = text(record(upload.object ?? null).id), target = new URL(text(upload.uploadUrl))
         if (!objectId || !['https:', 'http:'].includes(target.protocol) || target.username || target.password) throw Error('INVALID_UPLOAD_URL')
-        const response = await fetch(target, { method: 'PUT', redirect: 'error', credentials: 'omit', headers: { 'Content-Type': contentType },
-          body: selected, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]) })
+        let response: Response
+        try {
+          response = await fetch(target, { method: 'PUT', redirect: 'error', credentials: 'omit', headers: { 'Content-Type': contentType },
+            body: selected, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]) })
+        } catch (error) {
+          if (!(error instanceof TypeError) || controller.signal.aborted) throw error
+          update({ status: 'transferNetwork' }); return
+        }
         guard()
         if (!response.ok) throw Error('UPLOAD_FAILED')
-        update({ completion: { kind: 'uploads', objectId } })
-      } else if (state.completion === undefined) {
+        const direct = typeof uploadScope === 'string' ? { kind: 'uploads' as const, scope: uploadScope, objectId,
+          filename: selected.name, size, contentType, expires: Date.now() + 24 * 60 * 60_000 } : undefined
+        if (direct) saveUploadReceipt(direct)
+        update({ pending: direct, completion: { kind: 'uploads', objectId } })
+      } else if (selected && state.completion === undefined) {
         update({ status: 'checking' })
         if (uploadScope === undefined || selected.size > MAX_MULTIPART_SIZE) throw Error('MULTIPART_UNAVAILABLE')
         if (pending !== undefined && (pending.size !== selected.size || pending.filename !== selected.name
@@ -555,7 +567,7 @@ export function CloudPanel({
         if (state.pending?.asyncScan) {
           guard()
           const ready = { ...state.pending, publicationReady: true as const }
-          if (ready.fingerprint) saveUploadReceipt({ ...ready, fingerprint: ready.fingerprint })
+          if (ready.fingerprint) saveUploadReceipt({ ...ready, kind: undefined, fingerprint: ready.fingerprint })
           update({ pending: ready, status: 'finalizing', uploaded: selected.size })
           await checkPublication(ready, session.state === 'available' ? 'GET' : 'POST', current)
           return
@@ -566,15 +578,18 @@ export function CloudPanel({
       const completion = state.completion
       if (completion === undefined) throw Error('MISSING_UPLOAD_COMPLETION')
       const { kind, objectId } = completion
-      update({ status: 'finalizing', uploaded: selected.size })
+      update({ status: 'finalizing', uploaded: size })
       completed = await request(`${base}/${kind}/${objectId}/complete`, 'POST')
       const published = record(completed)
       if (published.id !== objectId || published.status !== 'available'
         || (published.workspaceId !== undefined && published.workspaceId !== workspace)
         || (published.tenantId !== undefined && published.tenantId !== tenant)) throw Error('UPLOAD_RECEIPT_MISMATCH')
-      if (kind === 'multipart' && typeof uploadScope === 'string') clearUploadReceipt(uploadScope, objectId)
+      if (typeof uploadScope === 'string') clearUploadReceipt(uploadScope, objectId)
     } catch (error) {
       const code = error instanceof CloudRequestFailure ? error.message : undefined
+      if (state.pending?.kind === 'uploads' && code && ['UPLOAD_EXPIRED', 'OBJECT_NOT_FOUND', 'OBJECT_SCAN_BLOCKED', 'STORAGE_SCAN_SIZE_LIMIT'].includes(code)) {
+        clearUploadReceipt(state.pending.scope, state.pending.objectId)
+      }
       switch (code) {
         case 'UPLOAD_NOT_FOUND': case 'UPLOAD_NOT_PENDING': case 'UPLOAD_EXPIRED': case 'OBJECT_NOT_FOUND':
           update({ status: 'expired', completion: undefined }); break
@@ -594,7 +609,7 @@ export function CloudPanel({
       if (transfer.current === controller) transfer.current = undefined
     }
     if (current()) {
-      setUploadState({ context: uploadContext, status: 'completed', uploaded: selected.size, total: selected.size })
+      setUploadState({ context: uploadContext, status: 'completed', uploaded: size, total: size })
       setResult(completed)
       refreshObjects(value => value + 1)
     }
@@ -602,7 +617,7 @@ export function CloudPanel({
   const discardUpload = async (current: () => boolean) => {
     const generation = uploadGeneration.current
     const pending = uploadState?.pending
-    if (pending !== undefined && uploadState?.status !== 'expired') {
+    if (pending !== undefined && pending.kind !== 'uploads' && uploadState?.status !== 'expired') {
       try { await request(`${base}/multipart/${pending.objectId}`, 'DELETE') }
       catch (error) {
         if (!(error instanceof CloudRequestFailure) || !['UPLOAD_NOT_FOUND', 'UPLOAD_COMPLETED'].includes(error.message)) throw error
@@ -625,11 +640,11 @@ export function CloudPanel({
   }
   const uploadAction = uploadState?.completion !== undefined ? 'uploadRetryPublication'
     : uploadState?.pending === undefined ? 'upload' : 'uploadResume'
-  const canUpload = file !== undefined && uploadState?.status !== 'completed' && !terminalUpload(uploadState)
-    && (file.size <= MULTIPART_THRESHOLD || uploadScope !== undefined)
+  const canUpload = (!!file || !!uploadState?.completion) && uploadState?.status !== 'completed' && !terminalUpload(uploadState)
+    && uploadScope !== undefined
   const scanPending = uploadState?.pending?.asyncScan ? uploadState.pending : undefined
   const discardAction = uploadState?.status === 'expired' ? 'uploadClear'
-    : uploadState?.pending === undefined ? 'uploadClearSelection' : 'uploadDiscard'
+    : !uploadState?.pending || uploadState.pending.kind === 'uploads' ? 'uploadClearSelection' : 'uploadDiscard'
   const field = (label: string, value: string, update: (value: string) => void, type = 'text') => <label className={css.field}>{label}<input type={type} value={value} onChange={(event) =>{  update(event.target.value) }} disabled={!usable} /></label>
   const select = (label: string, value: string, update: (value: string) => void, items: Row[]) => <label className={css.field}>{label}<select aria-label={label} value={value} onChange={(event) =>{  update(event.target.value) }} disabled={!usable}><option value="">{t('choose')}</option>{value && !items.some(item => item.id === value) && <option value={value}>{value}</option>}{items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
   const button = (label: string, action: (current: () => boolean) => Promise<void>, enabled = true) => <Button variant="outline" disabled={!usable || !enabled} onClick={task(action)}>{label}</Button>
@@ -663,7 +678,7 @@ export function CloudPanel({
       {locked && <Button variant="outline" disabled={busy} onClick={task(async () => { await logout() })}>{t('logout')}</Button>}
       {snapshot.authorizationUrl !== null && <a href={snapshot.authorizationUrl} target="_blank" rel="noopener noreferrer">{t('authorize')}</a>}
       <p role="status" className={`${css.notice} ${failed || snapshot.error !== null ? css.error : ''}`}>
-        {snapshot.error === 'CLOUD_PROTOCOL_UNSUPPORTED' ? t('protocolUnsupported') : failed ? t('failure') : snapshot.mode === 'cloud-suspended' ? t('localBlocked') : busy ? t('waiting') : t(snapshot.mode)}
+        {snapshot.error === 'CLOUD_PROTOCOL_UNSUPPORTED' ? t('protocolUnsupported') : snapshot.error === 'SESSION_EXPIRED' ? t('sessionExpired') : failed ? t('failure') : snapshot.mode === 'cloud-suspended' ? t('localBlocked') : busy ? t('waiting') : t(snapshot.mode)}
       </p>
       {(snapshot.mode === 'cloud' || snapshot.mode === 'cloud-suspended') && <LocalArchive key={`${snapshot.serverUrl}:${snapshot.epoch}:${tenant}:${workspace}`} t={t} epoch={snapshot.epoch} read={readLocal}
         {...(workspace !== '' && usable && exportLocal !== undefined ? { previewBot, exportBot } : {})}
@@ -831,7 +846,7 @@ export function CloudPanel({
             <p className={css.notice}>{t('uploadResumable')}</p>
             <div className={css.group}>
               <label className={css.field}>{t('files')}
-                <input key={uploadContext} ref={uploadInput} type="file" disabled={!usable || awaitingScan(uploadState)}
+                <input key={uploadContext} ref={uploadInput} type="file" disabled={!usable || awaitingScan(uploadState) || uploadState?.pending?.kind === 'uploads'}
                   onChange={(event) => { selectUploadFile(event.target.files?.[0]) }} />
               </label>
               {canChooseScan && <label><input type="checkbox" checked={scanChoice === file} disabled={!usable}

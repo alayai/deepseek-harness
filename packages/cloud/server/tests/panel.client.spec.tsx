@@ -188,6 +188,24 @@ describe('cloud workspace UI', () => {
     return new File([new Uint8Array(8 * 1024 * 1024 + 1)], 'large.bin', { type: 'application/octet-stream' })
   }
 
+  it('lists a legacy Worker directory without requesting pagination', async () => {
+    const input = filesFixture()
+    input.viewActions.resource('runtime', runA)
+    vi.mocked(input.call).mockImplementation(async (r) => {
+      if (r.path === '/server-info') return { serverId: uploadServer, compatibility: { worker: { state: 'ready' } } }
+      if (r.path === '/me') return { id: uploadUser }
+      if (r.path.endsWith('/files')) return { id: op, runtimeId: runA, kind: 'files' }
+      if (r.path.endsWith('/operations/' + op)) return { id: op, runtimeId: runA, kind: 'files', state: 'succeeded',
+        result: { file: { path: '.', entries: [{ name: 'legacy.txt', type: 'file' }] } } }
+      return []
+    })
+    render(<CloudPanel {...input} />)
+    await screen.findByText(zh.fileRoot)
+    fireEvent.click(screen.getAllByRole('button', { name: zh.list })[0]!)
+    await screen.findByRole('button', { name: 'legacy.txt' })
+    expect(vi.mocked(input.call).mock.calls.filter(([r]) => r.path.endsWith('/files')).map(([r]) => r.body)).toEqual([{ action: 'list', path: '.' }])
+  })
+
   it('recovers a lost async scan submission by checking the original object without resending the file', async () => {
     const input = filesFixture(), states = [
       { objectId: uploadServer, state: 'published' }, { objectId: uploadObject, state: 'queued' },
@@ -408,7 +426,7 @@ describe('cloud workspace UI', () => {
     expect(screen.queryByText(zh.uploadCancelled)).toBeNull()
   })
 
-  it('treats a failed single PUT as a retryable upload instead of a multipart session', async () => {
+  it.each([false, true])('shows the single PUT failure without opening a multipart session (network failure: %s)', async (network) => {
     const input = filesFixture()
     vi.mocked(input.call).mockImplementation(async (request) => {
       if (request.path.endsWith('/uploads') && request.method === 'POST') {
@@ -418,12 +436,15 @@ describe('cloud workspace UI', () => {
       if (request.path === '/me') return { id: uploadUser }
       return []
     })
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 500 })))
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      if (network) throw new TypeError('Failed to fetch')
+      return new Response(null, { status: 500 })
+    }))
     render(<CloudPanel {...input} />)
     fireEvent.change(screen.getByLabelText(zh.files), { target: { files: [new File(['small'], 'small.txt', { type: 'text/plain' })] } })
     await waitFor(() => { expect(screen.getByRole<HTMLButtonElement>('button', { name: zh.upload }).disabled).toBe(false) })
     fireEvent.click(screen.getByRole('button', { name: zh.upload }))
-    await screen.findByText(zh.uploadTransferFailed)
+    await screen.findByText(network ? zh.uploadTransferNetwork : zh.uploadTransferFailed)
     expect(screen.queryByRole('button', { name: zh.uploadDiscard })).toBeNull()
     expect(screen.getByRole('button', { name: zh.upload })).toBeTruthy()
   })
@@ -458,10 +479,11 @@ describe('cloud workspace UI', () => {
     vi.stubGlobal('fetch', transfer)
     render(<CloudPanel {...input} />)
     fireEvent.change(screen.getByLabelText(zh.files), { target: { files: [new File(['clean'], 'clean.txt')] } })
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: zh.upload }).disabled).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: zh.upload }))
     await screen.findByText(notice)
     expect(completePaths).toEqual([`${path}/uploads/${uploadObject}/complete`])
-    expect(localStorage.getItem(storageKey)).toBeNull()
+    expect(localStorage.getItem(storageKey)).toContain(uploadObject)
     fireEvent.click(screen.getByRole('button', { name: zh.uploadRetryPublication }))
     await screen.findByText(zh.uploadCompleted)
     expect(completePaths).toEqual(Array<string>(2).fill(`${path}/uploads/${uploadObject}/complete`))
@@ -504,26 +526,37 @@ describe('cloud workspace UI', () => {
     expect(localStorage.getItem(storageKey)).toBeNull()
   })
 
-  it('does not carry a single-upload completion into another login epoch', async () => {
+  it('recovers publication only for the same verified identity without another PUT', async () => {
     const input = filesFixture()
-    vi.mocked(input.call).mockImplementation(async ({ path }) => {
+    let account = uploadUser
+    vi.mocked(input.call).mockImplementation(async ({ path, epoch }) => {
       if (path.endsWith('/uploads')) return { object: { id: uploadObject }, uploadUrl: 'https://rustfs.test/scope' }
+      if (path.endsWith('/complete') && epoch !== 8) return { id: uploadObject, status: 'available' }
       if (path.endsWith('/complete')) throw new CloudRequestFailure('STORAGE_SCAN_BUSY')
       if (path === '/server-info') return { serverId: uploadServer }
-      if (path === '/me') return { id: uploadUser }
+      if (path === '/me') return { id: account }
       return []
     })
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 200 })))
     const first = render(<CloudPanel {...input} />)
     const source = new File(['a'], 'scope.txt')
     fireEvent.change(screen.getByLabelText(zh.files), { target: { files: [source] } })
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: zh.upload }).disabled).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: zh.upload }))
     await screen.findByText(zh.uploadScanUnavailable)
-    first.rerender(<CloudPanel {...input} useCloud={props('cloud', 9).useCloud} />)
+    first.rerender(<CloudPanel {...input} useCloud={props('cloud-suspended', 9).useCloud} />)
+    account = uploadServer
+    first.rerender(<CloudPanel {...input} useCloud={props('cloud', 10).useCloud} />)
     await waitFor(() => { expect(screen.queryByRole('button', { name: zh.uploadRetryPublication })).toBeNull() })
     expect(screen.queryByText(zh.uploadScanUnavailable)).toBeNull()
     expect(screen.getByRole<HTMLButtonElement>('button', { name: zh.upload }).disabled).toBe(true)
     expect(vi.mocked(input.call).mock.calls.filter(([request]) => request.path.endsWith('/complete')).map(([request]) => request.epoch)).toEqual([8])
+    account = uploadUser
+    first.rerender(<CloudPanel {...input} useCloud={props('cloud', 11).useCloud} />)
+    fireEvent.click(await screen.findByRole('button', { name: zh.uploadRetryPublication }))
+    await screen.findByText(zh.uploadCompleted)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(localStorage.getItem(storageKey)).toBeNull()
   })
 
   it('restores a multipart session after remount, checks the whole file and hides it from another account', async () => {

@@ -1,4 +1,4 @@
-/** Browser-local recovery records for explicitly selected multipart uploads. */
+/** Browser-local recovery records for explicitly selected uploads. */
 import { z } from 'zod'
 
 const key = 'dsh.cloud.multipart.v1'
@@ -6,12 +6,16 @@ const blockSize = 8 * 1024 ** 2
 const limit = 64
 /** Maximum file size supported by the multipart API. */
 export const MAX_MULTIPART_SIZE = 5 * 1024 ** 3
-const receipt = z.object({
+const metadata = z.object({
   scope: z.string().max(2048), objectId: z.uuid(), filename: z.string().min(1).max(255),
   contentType: z.string().max(128), size: z.number().int().positive().max(MAX_MULTIPART_SIZE),
-  fingerprint: z.string().regex(/^[0-9a-f]{64}$/u), expires: z.number().int().positive(),
-  asyncScan: z.literal(true).optional(), publicationReady: z.literal(true).optional(),
+  expires: z.number().int().positive(),
 })
+const receipt = z.union([
+  metadata.extend({ kind: z.literal('uploads') }).strict(),
+  metadata.extend({ kind: z.undefined().optional(), fingerprint: z.string().regex(/^[0-9a-f]{64}$/u),
+    asyncScan: z.literal(true).optional(), publicationReady: z.literal(true).optional() }),
+])
 /** Minimum metadata needed to identify a file and reopen its server session. */
 export type UploadReceipt = z.infer<typeof receipt>
 

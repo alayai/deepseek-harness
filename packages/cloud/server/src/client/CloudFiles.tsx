@@ -16,6 +16,7 @@ const pageResult = z.object({
   entries: z.array(z.object({ name, type: z.enum(['directory', 'file', 'symlink', 'other']) })).max(40),
   nextAfter: name.nullable(),
 })
+const legacyPage = pageResult.extend({ entries: pageResult.shape.entries.max(50), nextAfter: z.null().default(null) })
 const readResult = z.object({ path: z.string(), content: z.string().max(21848), revision })
 const receipt = z.object({ id: z.uuid(), runtimeId: z.uuid(), kind: z.literal('files') })
 const operation = receipt.extend({
@@ -23,7 +24,7 @@ const operation = receipt.extend({
   errorCode: z.string().nullish(), result: z.object({ file: z.unknown().optional() }).loose().nullish(),
 })
 const rejected = new Set([
-  'VALIDATION_ERROR', 'WORKER_UNAVAILABLE', 'SERVICE_NOT_ENABLED', 'RUNTIME_NOT_READY', 'QUEUE_FULL',
+  'VALIDATION_ERROR', 'INVALID_REQUEST', 'FORBIDDEN', 'WORKER_UNAVAILABLE', 'WORKER_FILE_PROTOCOL_UNAVAILABLE', 'SERVICE_NOT_ENABLED', 'RUNTIME_NOT_READY', 'QUEUE_FULL',
   'RUNTIME_NOT_FOUND', 'WORKSPACE_NOT_FOUND', 'WORKSPACE_ARCHIVED', 'WORKSPACE_WRITE_REQUIRED',
 ])
 type FilePage = z.infer<typeof pageResult>
@@ -83,7 +84,7 @@ type Props = PropsLocale<'dsh.cloud'> & {
  */
 export function AuthenticatedCloudFiles(props: Props) {
   const { scope, epoch, call, t } = props
-  const [identity, setIdentity] = useState<string>()
+  const [identity, setIdentity] = useState<{ scope: string; legacyList: boolean }>()
   const [failed, setFailed] = useState(false)
   const [retry, refresh] = useState(0)
   useEffect(() => {
@@ -92,11 +93,15 @@ export function AuthenticatedCloudFiles(props: Props) {
     void Promise.all([get('/server-info'), get('/me')]).then(([info, me]) => {
       const { serverId } = z.object({ serverId: z.uuid() }).parse(info)
       const { id } = z.object({ id: z.uuid() }).parse(me)
-      if (live) setIdentity(JSON.stringify([scope, serverId, id]))
+      const report = z.object({
+        compatibility: z.object({ worker: z.object({ state: z.string(), fileProtocol: z.number().optional() }) }),
+      }).safeParse(info)
+      if (live) setIdentity({ scope: JSON.stringify([scope, serverId, id]), legacyList: report.success
+        && report.data.compatibility.worker.state === 'ready' && report.data.compatibility.worker.fileProtocol !== 2 })
     }).catch(() => { if (live) setFailed(true) })
     return () => { live = false }
   }, [scope, epoch, call, retry])
-  if (identity) return <CloudFiles {...props} scope={identity} />
+  if (identity) return <CloudFiles {...props} scope={identity.scope} legacyList={identity.legacyList} />
   return failed ? <div role="alert">{t('fileReadError')} <Button onClick={() => { setFailed(false); refresh(i => i + 1) }}>{t('retry')}</Button></div>
     : <p role="status">{t('waiting')}</p>
 }
@@ -105,7 +110,9 @@ export function AuthenticatedCloudFiles(props: Props) {
  * @param props - verified sandbox identity, Host RPC and publication source.
  * @returns the file navigation and editing controls.
  */
-export function CloudFiles({ t, runtime, runtimePath, epoch, enabled, scope, state, call, beginRead }: Props) {
+export function CloudFiles({
+  t, runtime, runtimePath, epoch, enabled, scope, state, call, beginRead, legacyList,
+}: Props & { legacyList?: boolean }) {
   const stored = useSyncExternalStore(state.subscribe, () => state.read(scope))
   const { document, pending } = stored ?? {}
   const [directory, setDirectory] = useState<FilePage>()
@@ -151,7 +158,8 @@ export function CloudFiles({ t, runtime, runtimePath, epoch, enabled, scope, sta
     void work().catch((error: unknown) => {
       if (!live.current) return
       const code = error instanceof CloudRequestFailure ? error.message : undefined
-      setNotice(code === 'VALIDATION_ERROR' || code === 'INVALID_ACTION' ? 'fileUnsupported' : fallback)
+      setNotice(code === 'VALIDATION_ERROR' || code === 'INVALID_ACTION' || code === 'WORKER_FILE_PROTOCOL_UNAVAILABLE'
+        ? 'fileUnsupported' : fallback)
     }).finally(() => {
       running.current = false
       if (live.current) setBusy(false)
@@ -160,10 +168,10 @@ export function CloudFiles({ t, runtime, runtimePath, epoch, enabled, scope, sta
 
   const list = (target: string, after: string | null = null) => {
     run(async () => {
-      const id = await submit({ action: 'listPage', path: target, after }, randomUUID())
+      const id = await submit(legacyList ? { action: 'list', path: target } : { action: 'listPage', path: target, after }, randomUUID())
       const { result } = await readOperation(id)
       if (result.state !== 'succeeded') throw new CloudRequestFailure(result.errorCode ?? 'FILE_LIST_FAILED')
-      const page = pageResult.parse(result.result?.file)
+      const page = (legacyList ? legacyPage : pageResult).parse(result.result?.file)
       if (page.path !== target || (page.nextAfter !== null && page.nextAfter !== page.entries.at(-1)?.name)) {
         throw Error('INVALID_FILE_PAGE')
       }
@@ -228,7 +236,8 @@ export function CloudFiles({ t, runtime, runtimePath, epoch, enabled, scope, sta
           content: btoa(String.fromCharCode(...bytes)) }, attempt.key)
       } catch (error) {
         if (state.read(scope)?.pending?.key === attempt.key && error instanceof CloudRequestFailure && rejected.has(error.message)) {
-          state.write(scope, { document, notice: error.message === 'VALIDATION_ERROR' ? 'fileUnsupported' : 'fileSaveError' })
+          state.write(scope, { document, notice: error.message === 'VALIDATION_ERROR' || error.message === 'WORKER_FILE_PROTOCOL_UNAVAILABLE'
+            ? 'fileUnsupported' : 'fileSaveError' })
           return
         }
         throw error
