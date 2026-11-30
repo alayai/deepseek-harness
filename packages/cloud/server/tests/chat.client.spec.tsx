@@ -12,7 +12,12 @@ import { CloudSessionReplay } from '../src/client/session-replay.ts'
 import { createCloudViewStore } from '../src/client/view-store.ts'
 import { zh } from '../src/client/locales.ts'
 
-afterEach(cleanup)
+const host = vi.hoisted(() => ({ hasComposerSurface: true }))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', async (importOriginal) => {
+  const primitives = await importOriginal<typeof import('@deepseek-ai/dsh-client-ui-primitives')>()
+  return { ...primitives, get ComposerSurface() { return host.hasComposerSurface ? primitives.ComposerSurface : undefined } }
+})
+afterEach(() => { cleanup(); host.hasComposerSurface = true })
 const serverId = '10000000-0000-4000-8000-000000000001'
 const userId = '10000000-0000-4000-8000-000000000002'
 const tenantId = '10000000-0000-4000-8000-000000000003'
@@ -65,6 +70,23 @@ const draft = async (value: string) => {
 }
 
 describe('cloud main conversation', () => {
+  it('opens the pinned history and composer without submitting on a Host that lacks ComposerSurface', async () => {
+    host.hasComposerSurface = false
+    const f = fixture((request) => {
+      if (request.path === base + '/sessions/' + sessionId + '/binding') return binding(sessionId)
+      if (request.path === base + '/sessions/' + sessionId + '/events?after=0')
+        return { items: [event(1, 'assistant/message', { text: 'Saved assistant reply' })], nextAfter: '1' }
+      return { items: [], nextAfter: '1' }
+    }, snapshot, [{ id: sessionId, title: 'Pinned', bot: { id, revision: 1 } }])
+    f.mount()
+    expect(await screen.findByText('Saved assistant reply')).toBeTruthy()
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: zh.prompt })
+    expect(input.closest('[data-cloud-composer]')?.tagName).toBe('DIV')
+    expect(input.value).toBe('')
+    expect(submit().hasAttribute('disabled')).toBe(true)
+    expect(f.viewSource.getSnapshot().session).toBe(sessionId)
+    expect(f.call.mock.calls.every(([r]) => r.method === 'GET')).toBe(true)
+  })
   it('wakes on the receipt and shows committed text while keeping task status reads at their normal rate', async () => {
     vi.useFakeTimers()
     let accepted = false, textReady = false, reads = 0

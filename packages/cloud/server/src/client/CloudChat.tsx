@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { z } from 'zod'
 import {
-  Button, ComposerSurface, IconChevronDownOutlineRegular, IconGlobeOutlineRegular, IconRefreshOutlineRegular,
+  Button, ComposerSurface as HostComposerSurface, IconChevronDownOutlineRegular, IconGlobeOutlineRegular, IconRefreshOutlineRegular,
   IconSendOutlineRegular, IconStopFillRegular, observeComposition,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
@@ -221,6 +221,8 @@ function Conversation({
   t, scope, cacheKey, revision, base, epoch, replay, turns, current: selected, call, request, bot, identity,
   openFiles, native, speaker, presentation,
 }: ConversationProps) {
+  // Older protocol-1 Web shells provide the input primitives but not their presentation wrapper.
+  const ComposerSurface = HostComposerSurface ?? 'div'
   const mounted = useRef(false)
   useLayoutEffect(() => {
     mounted.current = true
