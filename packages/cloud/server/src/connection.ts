@@ -1,13 +1,14 @@
 /** Host execution target and all asynchronous login/request ownership. */
 import { requireCloudProtocol } from './compatibility.ts'
 import { nativeLogin } from './login.ts'
-import { CloudApiError, serverOrigin, type ServerTransport } from './transport.ts'
+import { type CloudTransport, type DesktopBridge } from './desktop-bridge.ts'
+import { CloudApiError, serverOrigin } from './transport.ts'
 import type { CloudRequest, CloudSnapshot, CloudValue } from './types.ts'
 
 /** One Host instance owns cloud authority; local is never a network-error recovery state. */
 export class CloudConnection {
   private state: CloudSnapshot = { mode: 'local', epoch: 0, serverUrl: 'http://localhost:17800', authorizationUrl: null, error: null }
-  private transport: ServerTransport | undefined
+  private transport: CloudTransport | undefined
   private expiresAt = 0
   private login: { controller: AbortController; done: Promise<void> } | undefined
   private lifetime = new AbortController()
@@ -30,7 +31,25 @@ export class CloudConnection {
   // access failures still invalidate the current authority.
   private static readonly operationDenied = new Set(['FORBIDDEN', 'OWNER_REQUIRED', 'UPLOAD_OWNER_REQUIRED', 'INVITATION_IDENTITY_MISMATCH'])
 
-  constructor(private readonly drain: (signal: AbortSignal) => Promise<void>, private readonly authenticate = nativeLogin) {}
+  constructor(private readonly drain: (signal: AbortSignal) => Promise<void>, private readonly authenticate = nativeLogin,
+    private readonly desktop?: DesktopBridge) {
+    if (desktop) {
+      // Keep local execution closed until the parent has checked its non-secret recovery marker.
+      this.state = { ...this.state, mode: 'authenticating' }
+      const controller = new AbortController(), epoch = this.state.epoch
+      const done = (async () => {
+        try {
+          const target = await desktop.startup()
+          if (!this.current(epoch) || controller.signal.aborted) return
+          if (!target) { this.state = { ...this.state, mode: 'local' }; return }
+          this.state = { ...this.state, serverUrl: serverOrigin(target.origin) }
+          if (target.state === 'blocked') { this.suspend('DESKTOP_AUTH_PAUSED'); return }
+          await this.performLogin(controller, epoch, true)
+        } catch { if (this.current(epoch)) this.suspend('DESKTOP_AUTH_PAUSED') }
+      })().finally(() => { if (this.login?.controller === controller) this.login = undefined })
+      this.login = { controller, done }
+    }
+  }
 
   /** Return a stable display snapshot with no secrets.
    * @returns display-safe target state.
@@ -44,29 +63,35 @@ export class CloudConnection {
   beginLogin(input: string): CloudSnapshot {
     if (this.closed || this.leaving !== undefined || this.login !== undefined || this.state.mode === 'cloud') throw new CloudApiError('CLOUD_BUSY', 409)
     const serverUrl = serverOrigin(input)
+    const retryRestore = !!this.desktop && this.state.error === 'DESKTOP_DISCOVERY_UNAVAILABLE' && this.state.serverUrl === serverUrl
     if (this.expiry !== undefined) clearTimeout(this.expiry)
     this.lifetime.abort(); this.viewers = 0
     this.lifetime = new AbortController()
     const controller = new AbortController(), epoch = this.state.epoch + 1
     this.state = { mode: 'authenticating', epoch, serverUrl, authorizationUrl: null, error: null }
-    const done = this.performLogin(controller, epoch).finally(() => { if (this.login?.controller === controller) this.login = undefined })
+    const done = this.performLogin(controller, epoch, retryRestore).finally(() => {
+      if (this.login?.controller === controller) this.login = undefined
+    })
     this.login = { controller, done }
     return this.state
   }
 
-  private async performLogin(controller: AbortController, epoch: number): Promise<void> {
+  private async performLogin(controller: AbortController, epoch: number, restore = false): Promise<void> {
     try {
       await this.drain(AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]))
       controller.signal.throwIfAborted()
       await Promise.allSettled([...this.pending])
-      if (this.transport !== undefined) {
+      if (!restore && this.transport !== undefined) {
         if (Date.now() < this.expiresAt) await this.transport.logout()
         this.transport = undefined
       }
       controller.signal.throwIfAborted()
-      const result = await this.authenticate(this.state.serverUrl, (url) => {
+      const authorize = (url: string) => {
         if (this.current(epoch)) this.state = { ...this.state, authorizationUrl: url }
-      }, controller.signal)
+      }
+      const result = this.desktop
+        ? await this.desktop.open(this.state.serverUrl, authorize, controller.signal, restore)
+        : await this.authenticate(this.state.serverUrl, authorize, controller.signal)
       // Retain issued authority even if cancellation or policy verification fails.
       this.transport = result.transport
       this.expiresAt = result.expiresAt
@@ -80,11 +105,21 @@ export class CloudConnection {
       this.transport = result.transport
       this.state = { ...this.state, mode: 'cloud', authorizationUrl: null }
       if (this.expiry !== undefined) clearTimeout(this.expiry)
-      this.expiry = setTimeout(() => { this.suspend('SESSION_EXPIRED') }, Math.max(0, result.expiresAt - Date.now()))
-      this.expiry.unref()
+      this.armExpiry(epoch)
     } catch (error) {
       if (this.current(epoch)) this.suspend(error instanceof CloudApiError ? error.code : 'LOGIN_FAILED')
     }
+  }
+
+  private armExpiry(epoch: number): void {
+    this.expiry = setTimeout(() => {
+      if (!this.current(epoch)) return
+      if (!this.desktop) { this.suspend('SESSION_EXPIRED'); return }
+      void this.desktop.fresh().then((expiresAt) => {
+        if (this.current(epoch)) { this.expiresAt = expiresAt; this.armExpiry(epoch) }
+      }, (error: unknown) => { if (this.current(epoch)) this.suspend(error instanceof CloudApiError ? error.code : 'DESKTOP_AUTH_PAUSED') })
+    }, Math.max(0, Math.min(2_147_483_647, this.expiresAt - Date.now())))
+    this.expiry.unref()
   }
 
   private current(epoch: number): boolean { return !this.closed && this.state.epoch === epoch }
@@ -133,7 +168,7 @@ export class CloudConnection {
   }
 
   /** Explicit logout cancels client work, settles it, and revokes authority before returning local.
-   * @returns local state after confirmed revocation or known token expiry.
+   * @returns local state after cleanup; only a Web Host without a refresh grant may rely on token expiry.
    */
   logout(): Promise<CloudSnapshot> {
     if (this.closed) return Promise.reject(new CloudApiError('CLOUD_CLOSED', 409))
@@ -146,11 +181,19 @@ export class CloudConnection {
   private async performLogout(): Promise<CloudSnapshot> {
     this.suspend('LOGGING_OUT')
     this.login?.controller.abort()
+    // Fence late refresh results in Electron immediately, before waiting for pending work.
+    const revoke = this.desktop?.logout()
+    void revoke?.catch(() => {})
     await this.login?.done
     await Promise.allSettled([...this.pending])
     try { await this.drain(AbortSignal.timeout(30_000)) }
     catch (error) { this.suspend('LOCAL_DRAIN_FAILED'); throw error }
-    if (this.transport !== undefined) {
+    if (revoke) {
+      try { await revoke } catch (error) {
+        this.suspend(error instanceof CloudApiError ? error.code : 'LOGOUT_FAILED')
+        throw error
+      }
+    } else if (this.transport !== undefined) {
       // No refresh token is held; a known-expired access token grants no remaining authority.
       try { if (Date.now() < this.expiresAt) await this.transport.logout() }
       catch (error) { this.suspend('LOGOUT_FAILED'); throw error }
@@ -164,6 +207,7 @@ export class CloudConnection {
   /** Withdraw listeners only after all owned continuations have settled. */
   async dispose(): Promise<void> {
     this.closed = true
+    this.desktop?.dispose()
     this.lifetime.abort(); this.viewers = 0
     this.login?.controller.abort()
     if (this.expiry !== undefined) clearTimeout(this.expiry)

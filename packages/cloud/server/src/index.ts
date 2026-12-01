@@ -10,6 +10,7 @@ import type { IncomingMessage } from 'node:http'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { readLocal } from './local-read.ts'
 import { exportLocal } from './local-export.ts'
+import { desktopBridge } from './desktop-bridge.ts'
 import { CloudConnection } from './connection.ts'
 import { CloudApiError } from './transport.ts'
 import type { CloudRequest, CloudSnapshot, CloudValue, LocalBotExportResult, LocalReadRequest, LocalReadResult } from './types.ts'
@@ -50,7 +51,7 @@ export class DshCloudService extends TypertRemoteService {
 
   constructor(ctx: Context) {
     super(ctx, 'dshCloud', { namespace: 'dshCloud' })
-    this.cloud = new CloudConnection(signal => this.drainLocal(signal))
+    this.cloud = new CloudConnection(signal => this.drainLocal(signal), undefined, desktopBridge())
     ctx.on('connection/request', async (request, response, next) => {
       const path = new URL(request.url ?? '/', 'http://host').pathname
       if (/^\/api\/dshCloud\/(?:state|beginLogin|request|logout|readLocal|exportLocal)$/.test(path)) {  await next(); return }
@@ -168,7 +169,10 @@ export class DshCloudService extends TypertRemoteService {
     } finally { this.readsInFlight-- }
   }
 
-  /** Export one complete public Bot definition after an explicit user action. */
+  /** Export one complete public Bot definition after an explicit user action.
+   * @param input - Selected Bot and the cloud login epoch that authorized the read.
+   * @returns The exportable definition or the reason it cannot be exported.
+   */
   @Remote
   async exportLocal(input: { kind: 'bot'; epoch: number; botId: string }): Promise<LocalBotExportResult> {
     this.assertOwner()

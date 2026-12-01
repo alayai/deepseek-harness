@@ -28,6 +28,11 @@ async function main(): Promise<void> {
   const installAnchor = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
   const profile = loadProfileDirectory('dsh', projectDir, installAnchor)
   reportSkippedBundles('dsh', profile)
+  // Advertise only the private child-process transport; ordinary Web hosts keep nativeLogin.
+  if (process.connected && process.env.DSH_DESKTOP_CLOUD_OWNER_PROTOCOL === '1') {
+    Object.defineProperty(process, Symbol.for('dsh.desktop.cloud-owner/v1'), { value: true })
+  }
+  delete process.env.DSH_DESKTOP_CLOUD_OWNER_PROTOCOL
   const application = runProfile({
     environment: loadLayeredEnv('dsh'),
     profile: 'desktop',

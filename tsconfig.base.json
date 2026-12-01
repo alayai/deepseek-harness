@@ -31,6 +31,7 @@
     // not declaration path aliases, keep each package/vendor source compiled
     // under its own tsconfig boundary.
     "paths": {
+      "@deepseek-ai/dsh-cloud-server/desktop-owner": ["./packages/cloud/server/src/desktop-owner.ts"],
       "@deepseek-ai/dsh-cloud-server/types": ["./packages/cloud/server/src/types.ts"],
       "@deepseek-ai/dsh-cloud-server": ["./packages/cloud/server/src/index.ts"],
       "@deepseek-ai/dsh-cloud-server/client": ["./packages/cloud/server/src/client/index.ts"],

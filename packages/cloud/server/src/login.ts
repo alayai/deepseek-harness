@@ -15,6 +15,16 @@ export async function nativeLogin(
   authorize: (url: string) => void,
   signal: AbortSignal,
 ): Promise<{ transport: ServerTransport; expiresAt: number }> {
+  const { config } = await discoverCloudIssuer(origin, signal)
+  const tokens = await interactiveGrant(config, authorize, signal)
+  return { transport: new ServerTransport(origin, tokens.access_token), expiresAt: Date.now() + (tokens.expires_in ?? 0) * 1000 }
+}
+
+/** @param origin - Cloud server that publishes the native client configuration.
+ * @param signal - Cancellation for the server discovery request.
+ * @returns The OIDC configuration and issuer, client and endpoint used to bind stored grants.
+ */
+export async function discoverCloudIssuer(origin: string, signal: AbortSignal) {
   serverOrigin(origin)
   const response = await fetch(`${origin}/api/v1/auth/discovery`, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) })
   if (!response.ok) throw new Error('DISCOVERY_FAILED')
@@ -24,6 +34,24 @@ export async function nativeLogin(
   // The validated origin permits HTTP only for loopback development identity servers.
   const config = await oidc.discovery(issuer, discovery.desktopClientId, undefined, oidc.None(),
     issuer.protocol === 'http:' ? { execute: [oidc.allowInsecureRequests] } : {})
+  const metadata = config.serverMetadata()
+  if (metadata.issuer !== discovery.issuer || !metadata.token_endpoint) throw new Error('DISCOVERY_FAILED')
+  const endpoint = new URL(metadata.token_endpoint)
+  serverOrigin(endpoint.origin)
+  if (endpoint.username || endpoint.password || endpoint.hash) throw new Error('DISCOVERY_FAILED')
+  return { config, issuer: metadata.issuer, client: discovery.desktopClientId, endpoint: endpoint.href }
+}
+
+/** @param config - Discovered native OIDC client.
+ * @param authorize - Delivers the browser authorization URL.
+ * @param signal - Cancels the wait for the loopback callback.
+ * @returns Raw tokens for the trusted process that completed PKCE.
+ */
+export async function interactiveGrant(
+  config: oidc.Configuration,
+  authorize: (url: string) => void,
+  signal: AbortSignal,
+): Promise<{ access_token: string; refresh_token?: string; expires_in?: number }> {
   const state = oidc.randomState(), nonce = oidc.randomNonce(), verifier = oidc.randomPKCECodeVerifier()
   const callback = Promise.withResolvers<URL>()
   const listener = createServer((request, reply) => {
@@ -49,8 +77,7 @@ export async function nativeLogin(
     const tokens = await oidc.authorizationCodeGrant(config, await callback.promise, {
       expectedState: state, expectedNonce: nonce, pkceCodeVerifier: verifier, idTokenExpected: true,
     })
-    const transport = new ServerTransport(origin, tokens.access_token)
-    return { transport, expiresAt: Date.now() + (tokens.expires_in ?? 0) * 1000 }
+    return tokens
   } finally {
     clearTimeout(timer)
     signal.removeEventListener('abort', cancelled)

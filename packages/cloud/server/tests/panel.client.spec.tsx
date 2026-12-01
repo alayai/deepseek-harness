@@ -188,21 +188,23 @@ describe('cloud workspace UI', () => {
     return new File([new Uint8Array(8 * 1024 * 1024 + 1)], 'large.bin', { type: 'application/octet-stream' })
   }
 
-  it('lists a legacy Worker directory without requesting pagination', async () => {
+  it.each([40, 41, 50, 51])('validates a legacy Worker directory of %i entries without pagination', async (count) => {
     const input = filesFixture()
+    const entries = Array.from({ length: count }, (_, i) => ({ name: `legacy-${i}.txt`, type: 'file' }))
     input.viewActions.resource('runtime', runA)
     vi.mocked(input.call).mockImplementation(async (r) => {
       if (r.path === '/server-info') return { serverId: uploadServer, compatibility: { worker: { state: 'ready' } } }
       if (r.path === '/me') return { id: uploadUser }
       if (r.path.endsWith('/files')) return { id: op, runtimeId: runA, kind: 'files' }
       if (r.path.endsWith('/operations/' + op)) return { id: op, runtimeId: runA, kind: 'files', state: 'succeeded',
-        result: { file: { path: '.', entries: [{ name: 'legacy.txt', type: 'file' }] } } }
+        result: { file: { path: '.', entries } } }
       return []
     })
     render(<CloudPanel {...input} />)
     await screen.findByText(zh.fileRoot)
     fireEvent.click(screen.getAllByRole('button', { name: zh.list })[0]!)
-    await screen.findByRole('button', { name: 'legacy.txt' })
+    if (count <= 50) await screen.findByRole('button', { name: entries[count - 1]!.name })
+    else await screen.findByText(zh.fileReadError)
     expect(vi.mocked(input.call).mock.calls.filter(([r]) => r.path.endsWith('/files')).map(([r]) => r.body)).toEqual([{ action: 'list', path: '.' }])
   })
 
@@ -572,7 +574,7 @@ describe('cloud workspace UI', () => {
       if (request.path.endsWith('/complete')) { completed = true; return { id: uploadObject, status: 'available' } }
       return []
     })
-    const transfer = vi.fn(async (target: URL) => new Response(null, { status: target.pathname === '/part-2' ? 503 : 200 }))
+    const transfer = vi.fn(async (target: URL) => new Response(null, { status: target.pathname === '/part-2' ? 403 : 200 }))
     vi.stubGlobal('fetch', transfer)
     const first = render(<CloudPanel {...input} />)
     fireEvent.change(screen.getByLabelText(zh.files), { target: { files: [largeFile()] } })
@@ -601,14 +603,14 @@ describe('cloud workspace UI', () => {
     fireEvent.click(resume)
     await screen.findByText(zh.uploadDifferent)
     expect(queries).toBe(0)
-    expect(transfer.mock.calls.map(([target]) => target.pathname)).toEqual(['/part-1', '/part-2', '/part-2', '/part-2'])
+    expect(transfer.mock.calls.map(([target]) => target.pathname)).toEqual(['/part-1', '/part-2'])
     expect(completed).toBe(false)
 
     transfer.mockImplementation(async () => new Response(null, { status: 200 }))
     fireEvent.change(screen.getByLabelText(zh.files), { target: { files: [largeFile()] } })
     fireEvent.click(resume)
     await screen.findByText(zh.uploadCompleted)
-    expect(transfer.mock.calls.map(([target]) => target.pathname)).toEqual(['/part-1', '/part-2', '/part-2', '/part-2', '/part-2'])
+    expect(transfer.mock.calls.map(([target]) => target.pathname)).toEqual(['/part-1', '/part-2', '/part-2'])
     expect(creates).toBe(1)
     expect(queries).toBe(1)
     expect(completed).toBe(true)

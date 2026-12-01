@@ -11,12 +11,13 @@ import type {} from './locales.ts'
 
 const revision = z.string().regex(/^[a-f0-9]{64}$/)
 const name = z.string().min(1).max(255).refine(value => !/[\/\u0000]/u.test(value) && value !== '.' && value !== '..')
+const directoryEntries = z.array(z.object({ name, type: z.enum(['directory', 'file', 'symlink', 'other']) }))
 const pageResult = z.object({
   path: z.string(),
-  entries: z.array(z.object({ name, type: z.enum(['directory', 'file', 'symlink', 'other']) })).max(40),
+  entries: directoryEntries.max(40),
   nextAfter: name.nullable(),
 })
-const legacyPage = pageResult.extend({ entries: pageResult.shape.entries.max(50), nextAfter: z.null().default(null) })
+const legacyPage = pageResult.extend({ entries: directoryEntries.max(50), nextAfter: z.null().default(null) })
 const readResult = z.object({ path: z.string(), content: z.string().max(21848), revision })
 const receipt = z.object({ id: z.uuid(), runtimeId: z.uuid(), kind: z.literal('files') })
 const operation = receipt.extend({

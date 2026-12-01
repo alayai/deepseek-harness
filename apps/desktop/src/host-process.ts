@@ -4,6 +4,8 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
 import { z } from 'zod'
 import type { PlatformSession } from '@deepseek-ai/dsh-deepseek-account'
+import { DesktopCloudOwner, serveDesktopCloud } from '@deepseek-ai/dsh-cloud-server/desktop-owner'
+import { desktopStore } from './cloud-vault.ts'
 import { desktopNodeEnvironment } from './node-environment.ts'
 import { parsePluginOperationRecord, type PluginOperationRecord, type PluginOperationRunId } from '@deepseek-ai/dsh-plugin-manager/diagnostic'
 
@@ -219,14 +221,19 @@ export class DesktopHostProcess {
       ...this.packageManager === undefined ? [] : [this.packageManager.pnpm, this.packageManager.nodeBin],
     ], {
       cwd: this.projectDir,
-      env: desktopNodeEnvironment(this.node, undefined, this.environment),
+      env: { ...desktopNodeEnvironment(this.node, undefined, this.environment), DSH_DESKTOP_CLOUD_OWNER_PROTOCOL: '1' },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     })
     this.child = child
     child.stderr?.setEncoding('utf8')
     child.stderr?.on('data', (chunk: string) => { this.stderr = (this.stderr + chunk).slice(-MAX_HOST_DIAGNOSTIC_CHARS) })
     child.stdout?.pipe(process.stdout)
+    const cloud = serveDesktopCloud(new DesktopCloudOwner(desktopStore(this.projectDir)), (event) => {
+      if (child.connected) child.send(event, () => { /* A closed channel never retries a write. */ })
+    })
+    child.once('disconnect', () => cloud.close())
     child.on('message', (message: unknown) => {
+      if (cloud.receive(message)) return
       if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'plugin-operation') {
         const record = 'record' in message ? parsePluginOperationRecord(message.record) : undefined
         if (record !== undefined && record.runId === this.runId) {

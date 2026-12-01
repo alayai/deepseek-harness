@@ -52,3 +52,17 @@ it('cancels a scheduled retry when the user pauses during backoff', async () => 
   expect(sign).toHaveBeenCalledOnce()
   expect(fetchMock).toHaveBeenCalledOnce()
 })
+
+it('resigns only the failed part and stops after its third temporary failure', async () => {
+  vi.useFakeTimers()
+  const sign = vi.fn(async (part: number) => signPart(part))
+  const uploaded = vi.fn()
+  vi.stubGlobal('fetch', vi.fn(async (target: URL) => new Response(null, { status: target.pathname === '/2' ? 503 : 200 })))
+  const transfer = uploadMissingParts({ file: new File(['ab'], 'test.bin'), partSize: 1, missing: [1, 2],
+    signal: new AbortController().signal, guard() {}, sign, onUploaded: uploaded })
+  const outcome = expect(transfer).rejects.toMatchObject({ status: 503 })
+  await vi.runAllTimersAsync()
+  await outcome
+  expect(sign.mock.calls.flat()).toEqual([1, 2, 2, 2])
+  expect(uploaded.mock.calls).toEqual([[1]])
+})

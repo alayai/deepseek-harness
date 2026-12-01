@@ -79,9 +79,9 @@ This package has no plugin configuration fields. The application selects its gen
 <details>
 <summary>Implementation internals — click to expand</summary>
 
-The Host owns PKCE, the temporary callback listener, access tokens, login epochs, and upstream requests. The Renderer receives display state and bounded JSON only. API Gateway guards, the connection request waterfall, tool guards, and the Agent pre-step hook stop local admission while the cloud target is reserved. Login waits for active Agents, terminals, Jobs, admitted Remote calls, and tracked HTTP handlers to settle.
+The Web Host owns PKCE, the callback listener, access tokens and upstream requests. On Desktop, Electron main owns these and stores the verified refresh grant in the OS credential store; the Host tracks login epochs. The Renderer receives display state and bounded JSON only. API Gateway guards, the connection request waterfall, tool guards, and the Agent pre-step hook stop local admission while the cloud target is reserved. Login waits for active Agents, terminals, Jobs, admitted Remote calls, and tracked HTTP handlers to settle.
 
-Each business request carries the displayed epoch and workspace path. A changed epoch rejects late results. Network errors, authentication rejection, and expiry suspend the cloud target. Logout is serialized and waits for client continuations and server revocation or known token expiry before restoring local admission. Reconnection revokes the prior authority before issuing a replacement.
+Each business request carries the displayed epoch and workspace path. A changed epoch rejects late results. Authentication rejection and failed renewal suspend the cloud target. Before restoring local execution, logout waits for outstanding work and confirmed server revocation. The Web Host may also return to local mode when its access token has expired and it has no refresh grant.
 
 These are application admission controls, not an operating-system sandbox for trusted Host plugins. Server-side tenant authorization and runtime isolation remain the responsibility of dsh-server.
 
@@ -143,7 +143,7 @@ The cloud view has the following constraints.
 - The desktop view opens an interactive noVNC window through a Host-owned loopback WebSocket bridge. Upstream bearer tokens and tickets stay in the Host. The viewer URL carries a short-lived random capability and works only on the Host machine; suspension/logout closes the bridge. Video is not embedded in the sidebar.
 - Changing the browsing sandbox clears the private desktop selection. Select a desktop in the new sandbox; the panel checks its runtime and state before enabling controls. A stopped desktop can be started; connecting, taking a screenshot, typing and browsing require a confirmed running desktop. Use **Recheck desktop** if its state changes elsewhere. Switching targets while a request is in flight discards its late viewer or screenshot response; it does not cancel accepted server work.
 - Updated API/Worker and `dsh-agent:0.4.2` register restricted `cloud_computer`/`cloud_browser` tools only for desktop-bound sessions. Browsing remains offline. Model screenshot attachments and real vision-task acceptance remain open, as does complete local Bot adaptation.
-- Access tokens live in Host memory without refresh-token persistence. Restarting the Host starts a new local session; it does not restore cloud authority. Existing Clients must reload to establish the new state.
+- Restarting the Web Host starts a local session. Desktop can restore the same device session from the OS credential store. If startup cannot reach the identity provider before renewal, reconnect to the same server or sign out once the network returns. If rotation or revocation remains unconfirmed, Desktop blocks local execution and a new sign-in, including after restart. An expired access token does not confirm revocation.
 - Admission controls cover registered application paths; trusted plugins that access the operating system directly require separate confinement. Windows installed-Desktop acceptance remains separate from Web verification.
 
 <a id="dev-note"></a>
