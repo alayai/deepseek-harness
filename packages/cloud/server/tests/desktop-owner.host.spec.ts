@@ -160,7 +160,7 @@ describe('Electron-only refresh grants', () => {
     await f.open(); f.owner.detach()
     const rotate = Promise.withResolvers<Awaited<ReturnType<typeof f.io.rotate>>>()
     const sent = Promise.withResolvers<undefined>()
-    f.io.rotate.mockImplementationOnce(() => { sent.resolve(); return rotate.promise })
+    f.io.rotate.mockImplementationOnce(() => { sent.resolve(undefined); return rotate.promise })
     const restore = f.restart().open(origin, true, () => {})
     await sent.promise
     const pending = { origin, state: 'blocked', revocationPending: true }
@@ -201,7 +201,7 @@ describe('Electron-only refresh grants', () => {
     const f = fixture(), original = f.io.transport, logout = vi.fn().mockResolvedValue(undefined)
     f.io.transport = (url, at) => Object.assign(original(url, at), { logout })
     const started = Promise.withResolvers<undefined>(), result = Promise.withResolvers<Awaited<ReturnType<typeof f.io.login>>>()
-    f.io.login.mockImplementationOnce(() => { started.resolve(); return result.promise })
+    f.io.login.mockImplementationOnce(() => { started.resolve(undefined); return result.promise })
     const cancel = new AbortController()
     const opening = expect(f.owner.open(origin, false, () => {}, cancel.signal)).rejects.toThrow()
     await started.promise
@@ -218,7 +218,7 @@ describe('Electron-only refresh grants', () => {
     const logout = vi.fn().mockResolvedValue(undefined)
     f.io.transport = (url, at) => Object.assign(original(url, at), { logout })
     const sent = Promise.withResolvers<undefined>(), response = Promise.withResolvers<Awaited<ReturnType<typeof f.io.rotate>>>()
-    f.io.rotate.mockImplementationOnce(() => { sent.resolve(); return response.promise })
+    f.io.rotate.mockImplementationOnce(() => { sent.resolve(undefined); return response.promise })
     await withHost(f.owner, async (probe) => {
       await vi.waitFor(async () => expect((await probe('state')).mode).toBe('local'), { timeout: 5000 })
       await probe('login'); await sent.promise
@@ -236,7 +236,7 @@ describe('Electron-only refresh grants', () => {
       const t = original(url, at), request = t.request.bind(t)
       vi.spyOn(t, 'request').mockImplementation((req, signal) => {
         if (req.path !== '/me/tenants') return request(req, signal)
-        sent.resolve()
+        sent.resolve(undefined)
         return new ServerTransport(url, at, () => response.promise).request(req, signal)
       })
       return t
@@ -314,7 +314,7 @@ describe('Electron-only refresh grants', () => {
       const t = original(url, at), request = t.request.bind(t)
       vi.spyOn(t, 'request').mockImplementation((req, signal) => {
         if (req.path !== '/me/tenants') return request(req, signal)
-        started.resolve()
+        started.resolve(undefined)
         return new ServerTransport(url, at, () => remote.promise).request(req, signal)
       })
       return t
@@ -323,7 +323,7 @@ describe('Electron-only refresh grants', () => {
     const pending = f.owner.request(grant.lease, { method: 'GET', path: '/me/tenants', body: null, idempotencyKey: null }, new AbortController().signal, () => {})
     await started.promise
     const sent = Promise.withResolvers<undefined>(), response = Promise.withResolvers<Awaited<ReturnType<typeof f.io.rotate>>>()
-    f.io.rotate.mockImplementationOnce(() => { sent.resolve(); return response.promise })
+    f.io.rotate.mockImplementationOnce(() => { sent.resolve(undefined); return response.promise })
     vi.spyOn(Date, 'now').mockReturnValue(grant.expiresAt)
     try {
       const refreshing = f.owner.fresh(grant.lease); await sent.promise
