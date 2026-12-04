@@ -44,7 +44,11 @@ export interface CloudPanelInjected {
 }
 export type CloudPanelProps = PropsLocale<'dsh.cloud'> & InjectFace<CloudPanelInjected>
 type Row = { id: string; name: string; runtimeId: string; state?: string }
-type SandboxIssue = 'sandboxDisabled' | 'sandboxWorkerUnavailable' | 'sandboxAllocationUnconfirmed' | 'sandboxStartUnconfirmed'
+const sandboxErrors = {
+  SERVICE_NOT_ENABLED: 'sandboxDisabled', WORKER_UNAVAILABLE: 'sandboxWorkerUnavailable',
+  RUNTIME_QUOTA_EXCEEDED: 'sandboxQuotaExceeded', GLOBAL_CAPACITY_EXCEEDED: 'sandboxCapacityExceeded',
+} as const
+type SandboxIssue = typeof sandboxErrors[keyof typeof sandboxErrors] | 'sandboxAllocationUnconfirmed' | 'sandboxStartUnconfirmed'
 type ModelTemplate = { id: string; provider: string; endpoint: string; model: string; protocol: string }
 type UploadState = {
   context: string
@@ -121,6 +125,7 @@ export function CloudPanel({
   const [runtimeList, setRuntimes] = useState<Row[]>()
   const runtimes = runtimeList ?? []
   const [sandboxIssue, setSandboxIssue] = useState<SandboxIssue>()
+  const pendingAdd = useRef<{ scope: string; key: string }>()
   const [templates, setTemplates] = useState<ModelTemplate[]>([]), [template, setTemplate] = useState('')
   const [sessionPage, setSessionPage] = useState<SessionDirectory>()
   const [bots, setBots] = useState<(Row & { revision: number })[]>([])
@@ -428,7 +433,7 @@ export function CloudPanel({
     try { await action(current) } catch (error) {
       if (!current()) return
       const code = error instanceof CloudRequestFailure ? error.message : undefined
-      setSandboxIssue(code === 'SERVICE_NOT_ENABLED' ? 'sandboxDisabled' : code === 'WORKER_UNAVAILABLE' ? 'sandboxWorkerUnavailable' : fallback)
+      setSandboxIssue(code && Object.hasOwn(sandboxErrors, code) ? sandboxErrors[code as keyof typeof sandboxErrors] : fallback)
     }
   }
   const saveRuntime = (data: CloudValue) => {
@@ -442,6 +447,18 @@ export function CloudPanel({
   const allocateRuntime = sandboxAction('sandboxAllocationUnconfirmed', async (current) => {
     const data = await request(base + '/runtimes', 'POST', null, randomUUID())
     if (current()) { setRuntime(saveRuntime(data).id); setResult(data) }
+  })
+  const addSandbox = sandboxAction('sandboxAllocationUnconfirmed', async (current) => {
+    if (runtimeList === undefined) {
+      const list = await request(base + '/runtimes')
+      if (!current()) return
+      setRuntimes(rows(list))
+    }
+    const attempt = pendingAdd.current?.scope === objectScope ? pendingAdd.current : { scope: objectScope, key: randomUUID() }
+    pendingAdd.current = attempt
+    const data = await request(base + '/runtimes/add', 'POST', null, attempt.key)
+    if (current()) { setRuntime(saveRuntime(data).id); setResult(data) }
+    if (pendingAdd.current === attempt) pendingAdd.current = undefined
   })
   const changeRuntimeState = async (action: 'start' | 'stop', current: () => boolean) => {
     await queued(runtimePath + '/lifecycle', { action }, current)
@@ -731,6 +748,7 @@ export function CloudPanel({
           {renderSection('overview', t('runtime'), <>
             <div className={css.group}>
               {select(t('runtime'), runtime, setRuntime, runtimes)}
+              {button(t('addSandbox'), addSandbox)}
               {button(t('allocate'), allocateRuntime)}
               {button(t('start'), startRuntime, !!runtime)}
               {button(t('stop'), async (current) => { await changeRuntimeState('stop', current) }, !!runtime)}

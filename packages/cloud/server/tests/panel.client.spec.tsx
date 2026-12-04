@@ -937,6 +937,40 @@ describe('cloud workspace UI', () => {
     operation.resolve({ id: '11000000-0000-4000-8000-000000000002', runtimeId: 'r', kind: 'start', state: 'succeeded' })
     await waitFor(() => expect(create.disabled).toBe(false))
   })
+  it('adds a separate sandbox beside the current one and reuses the request key after a lost reply', async () => {
+    const f = props('cloud'), base = '/tenants/t/workspaces/w/runtimes'
+    f.viewActions.tenant('t'); f.viewActions.workspace('w'); f.viewActions.resource('runtime', runA)
+    const reply = Promise.withResolvers<CloudValue>()
+    const keys: (string | null)[] = []
+    vi.mocked(f.call).mockImplementation(async (req) => {
+      if (req.path === base && req.method === 'GET') return { resources: [{ id: runA, name: 'Original' }] }
+      if (req.path === base + '/add' && req.method === 'POST') {
+        keys.push(req.idempotencyKey)
+        if (keys.length === 1) return reply.promise
+        if (keys.length === 2) return { id: runB, name: 'Second' }
+        throw new CloudRequestFailure('RUNTIME_QUOTA_EXCEEDED')
+      }
+      return []
+    })
+    render(<CloudPanel {...f} />)
+    const add = screen.getByRole<HTMLButtonElement>('button', { name: zh.addSandbox })
+    const selected = screen.getByRole<HTMLSelectElement>('combobox', { name: zh.runtime })
+    fireEvent.click(add)
+    await waitFor(() => expect(keys).toHaveLength(1))
+    expect(add.disabled).toBe(true)
+    reply.reject(new Error('lost reply'))
+    await screen.findByText(zh.sandboxAllocationUnconfirmed)
+    expect(selected.value).toBe(runA)
+    fireEvent.click(add)
+    await waitFor(() => expect(selected.value).toBe(runB))
+    expect(screen.getByRole('option', { name: 'Original' })).toBeTruthy()
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
+    fireEvent.click(add)
+    await screen.findByText(zh.sandboxQuotaExceeded)
+    expect(keys[2]).not.toBe(keys[1])
+    expect(selected.value).toBe(runB)
+  })
   it('paginates only the selected runtime and ignores old history when it changes', async () => {
     const f = props('cloud'), old = Promise.withResolvers<CloudValue>()
     const runtime = '10000000-0000-4000-8000-000000000010', other = '10000000-0000-4000-8000-000000000011'
