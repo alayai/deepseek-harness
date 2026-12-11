@@ -71,6 +71,46 @@ describe('cloud workspace UI', () => {
     expect(screen.queryByRole('button', { name: zh.addSandbox })).toBeNull()
   })
   const deskA = '31000000-0000-4000-8000-000000000001', runA = '31000000-0000-4000-8000-000000000002'
+  it('tests a saved model explicitly, changes the workspace default and uses it for a new editor session', async () => {
+    const f = props('cloud'), base = '/tenants/t/workspaces/w'
+    const first = { id: randomUUID(), model: 'Earlier', endpoint: 'https://first.example' }
+    const second = { id: randomUUID(), model: 'Next', endpoint: 'https://second.example' }
+    let defaultProfile = first, probeFails = true
+    f.useCloud = select => select({ mode: 'cloud', epoch: 8, serverUrl: 'https://cloud.example', authorizationUrl: null,
+      error: null, workspaceAccess: true, unavailable: ['privateDesktop'] })
+    f.viewActions.tenant('t'); f.viewActions.workspace('w'); f.viewActions.access('admin'); f.viewActions.section('settings')
+    const api = vi.mocked(f.call).mockImplementation(async (req) => {
+      if (req.path.endsWith('/model-credentials?limit=20')) return { items: [second], nextCursor: null, defaultProfile }
+      if (req.path.endsWith('/' + second.id + '/test')) {
+        if (probeFails) throw new CloudRequestFailure('MODEL_AUTH_FAILED')
+        return { compatible: true, toolCalls: true }
+      }
+      if (req.path.endsWith('/' + second.id + '/default')) { defaultProfile = second; return second }
+      if (req.path.endsWith('/runtimes')) return [{ id: runA, state: 'ready' }]
+      if (req.path.endsWith('/sessions') && req.method === 'POST') return { id: randomUUID() }
+      return []
+    })
+    render(<CloudPanel {...f} />)
+    const target = await screen.findByRole<HTMLSelectElement>('combobox', { name: zh.savedModel })
+    expect(target.value).toBe(first.id)
+    fireEvent.change(target, { target: { value: second.id } })
+    expect(api.mock.calls.every(([r]) => r.method === 'GET')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: zh.testModel }))
+    await screen.findByText(zh.modelTestAuth)
+    probeFails = false
+    fireEvent.click(screen.getByRole('button', { name: zh.testModel }))
+    await screen.findByText(zh.modelTestOk)
+    fireEvent.click(screen.getByRole('button', { name: zh.makeDefault }))
+    await screen.findByRole('option', { name: new RegExp(second.model + '.*' + zh.defaultModel) })
+    act(() => { f.viewActions.access('editor'); f.viewActions.section('agent'); f.viewActions.resource('runtime', runA) })
+    const model = await screen.findByRole<HTMLSelectElement>('combobox', { name: zh.credential })
+    expect(model.value).toBe(second.id)
+    fireEvent.click(screen.getByRole('button', { name: zh.createSession }))
+    await waitFor(() => expect(api.mock.calls.some(([r]) => r.path === base + '/sessions' && r.method === 'POST'
+      && (r.body as { credentialId?: string })?.credentialId === second.id)).toBe(true))
+    act(() => { f.viewActions.section('settings') })
+    expect(screen.queryByRole('button', { name: zh.testModel })).toBeNull()
+  })
   const runB = '31000000-0000-4000-8000-000000000003', op = '31000000-0000-4000-8000-000000000004'
   const deskBase = '/tenants/t/workspaces/w', deskPath = deskBase + '/desktops/' + deskA
   function desktopFixture(handle: (path: string) => Promise<CloudValue> | CloudValue) {

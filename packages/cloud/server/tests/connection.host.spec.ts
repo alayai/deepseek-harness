@@ -24,6 +24,48 @@ async function connected(cloud: CloudConnection) { cloud.beginLogin('http://loca
 const request = (cloud: CloudConnection) => ({ epoch: cloud.snapshot().epoch, path: '/me/tenants', method: 'GET' as const, body: null, idempotencyKey: null })
 
 describe('Host-owned cloud target', () => {
+  it('renews the same Web session through short access tokens and requires login at the original hour', async () => {
+    vi.useFakeTimers()
+    try {
+      const transport = new ServerTransport('http://localhost:17800', 'test', async input =>
+        Response.json({ data: inputUrl(input).endsWith('/server-info') ? policy : { id: 'alice', sessionId: 'one' } }))
+      const access = () => ({ transport, expiresAt: Date.now() + 300_000 })
+      const renew = vi.fn(async () => access())
+      const cloud = new CloudConnection(async () => {}, async () => ({ ...access(), renew }))
+      connections.push(cloud)
+      const start = Date.now()
+      cloud.beginLogin('http://localhost:17800')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(cloud.snapshot().mode).toBe('cloud')
+      const epoch = cloud.snapshot().epoch
+      await vi.advanceTimersByTimeAsync(start + 3_599_999 - Date.now())
+      expect(renew.mock.calls.length).toBeGreaterThan(1)
+      expect(cloud.snapshot()).toMatchObject({ mode: 'cloud', epoch })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(cloud.snapshot()).toMatchObject({ mode: 'cloud-suspended', error: 'SESSION_EXPIRED' })
+      await expect(cloud.request(request(cloud))).rejects.toThrow('CLOUD_TARGET_BLOCKED')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('does not reinstate a renewed Web token that arrives after sign-out', async () => {
+    vi.useFakeTimers()
+    try {
+      const transport = new ServerTransport('http://localhost:17800', 'test', async input =>
+        Response.json({ data: inputUrl(input).endsWith('/server-info') ? policy : { id: 'alice', sessionId: 'one' } }))
+      const pending = Promise.withResolvers<{ transport: ServerTransport; expiresAt: number }>()
+      const renew = vi.fn(() => pending.promise)
+      const cloud = new CloudConnection(async () => {}, async () => ({ transport, expiresAt: Date.now() + 300_000, renew }))
+      connections.push(cloud)
+      await connected(cloud)
+      await vi.advanceTimersByTimeAsync(270_000)
+      expect(renew).toHaveBeenCalledOnce()
+      await cloud.logout()
+      pending.resolve({ transport, expiresAt: Date.now() + 300_000 })
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(cloud.snapshot().mode).toBe('local')
+    } finally { vi.useRealTimers() }
+  })
+
   it('blocks the local target before drain and authenticates only after drain settles', async () => {
     const drain = Promise.withResolvers<undefined>()
     const { cloud, authenticate } = fixture({ drain: () => drain.promise })

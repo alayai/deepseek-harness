@@ -20,7 +20,7 @@ import { CloudBotCreator } from './CloudBotCreator.tsx'
 import { CloudWorkspacePicker } from './CloudWorkspacePicker.tsx'
 import { checkDesktopOperation, readDesktop, useDesktopTarget, type DesktopOperationKind } from './desktop-target.ts'
 import css from './CloudPanel.module.css'
-import type {} from './locales.ts'
+import type { CloudKey } from './locales.ts'
 import { z } from 'zod'
 import { MAX_MULTIPART_SIZE, readUploadReceipt, saveUploadReceipt, clearUploadReceipt, uploadFingerprint, type UploadReceipt } from './upload-resume.ts'
 import { uploadMissingParts } from './multipart-transfer.ts'
@@ -51,6 +51,10 @@ const sandboxErrors = {
 } as const
 type SandboxIssue = typeof sandboxErrors[keyof typeof sandboxErrors] | 'sandboxAllocationUnconfirmed' | 'sandboxStartUnconfirmed'
 type ModelTemplate = { id: string; provider: string; endpoint: string; model: string; protocol: string }
+const probeErrors = new Map<string, CloudKey>([
+  ['MODEL_AUTH_FAILED', 'modelTestAuth'], ['MODEL_TOOLS_UNSUPPORTED', 'modelTestTools'],
+  ['MODEL_RATE_LIMITED', 'modelTestLimit'], ['MODEL_TIMEOUT', 'modelTestTimeout'], ['MODEL_NOT_FOUND', 'modelTestMissing'],
+])
 type UploadState = {
   context: string
   status: 'checking' | 'uploading' | 'finalizing' | 'failed' | 'cancelled' | 'completed' | 'different'
@@ -222,7 +226,15 @@ export function CloudPanel({
   const needsModels = section === 'agent' || section === 'settings'
   const models = useWorkspaceModels(call, snapshot.epoch, base + '/model-credentials', snapshot.serverUrl,
     needsModels && readable && snapshot.mode === 'cloud' && !!tenant && !!workspace)
-  const credentials = (models.page?.items ?? []).map(row => ({ id: row.id, name: row.model, runtimeId: '' }))
+  const defaultProfile = models.page?.defaultProfile
+  const saved = models.page?.items ?? []
+  // A default may be outside the current page. Keep the API cursor and the user's explicit choice intact.
+  const profiles = defaultProfile && !saved.some(row => row.id === defaultProfile.id) ? [defaultProfile, ...saved] : saved
+  const credentials = profiles.map(row => ({ id: row.id, name: row.model, runtimeId: '' }))
+  const newCredential = credential || defaultProfile?.id || ''
+  const [modelAdmin, setModelAdmin] = useState<{ scope: string; id: string; notice?: CloudKey }>()
+  const adminChoice = modelAdmin?.scope === objectScope ? modelAdmin : undefined
+  const adminModel = profiles.find(row => row.id === adminChoice?.id) ?? defaultProfile
   const filesOpen = storage && section === 'files' && snapshot.mode === 'cloud' && !!tenant && !!workspace
   const activeUpload = useRef('')
   activeUpload.current = filesOpen ? uploadContext : ''
@@ -696,7 +708,7 @@ export function CloudPanel({
   const locked = snapshot.mode !== 'local'
   const selectedRuntime = runtimes.find(item => item.id === runtime)
   const sessionNeedsRuntime = selectedRuntime?.state !== 'ready'
-  const sessionNeedsCredential = !credentials.some(row => row.id === credential)
+  const sessionNeedsCredential = !credentials.some(row => row.id === newCredential)
   const sessionNeedsDesktop = desktopAvailable && !!desktop && !desktops.some(item => item.id === desktop && item.runtimeId === runtime)
   const sandboxNotice = sandboxIssue === undefined ? null : <p className={`${css.notice} ${css.error}`} role="alert">{t(sandboxIssue)}</p>
   const connected = snapshot.mode === 'cloud'
@@ -788,6 +800,47 @@ export function CloudPanel({
               }}>{t('useTemplate')}</Button></div>}
             <div className={css.group}>{field(t('endpoint'), endpoint, setEndpoint, 'url')}{field(t('model'), model, setModel)}{field(t('apiKey'), apiKey, setApiKey, 'password')}
               {button(t('saveCredential'), async (current) => { const secret = apiKey; setApiKey(''); const data = await request(base + '/model-credentials', 'POST', { endpoint, model, apiKey: secret }); if (current()) { setResult(data); models.refresh(); await refresh(current) } }, !!apiKey && !!model)}</div>
+            {defaultProfile !== undefined && profiles.length > 0 && <>
+              <div className={css.group}>
+                <label className={css.field}>{t('savedModel')}
+                  <select aria-label={t('savedModel')} value={adminModel?.id ?? ''} disabled={!usable}
+                    onChange={event => setModelAdmin({ scope: objectScope, id: event.target.value })}>
+                    <option value="">{t('choose')}</option>
+                    {profiles.map(row => <option key={row.id} value={row.id}>{row.model} · {row.endpoint}{row.id === defaultProfile?.id ? ' · ' + t('defaultModel') : ''}</option>)}
+                  </select>
+                </label>
+                {models.page?.nextCursor && <Button variant="outline" disabled={!usable || models.status === 'loadingMore'}
+                  onClick={() => { void models.more() }}>{t('moreModels')}</Button>}
+                {button(t('testModel'), async (current) => {
+                  if (!adminModel) return
+                  const { id } = adminModel
+                  setModelAdmin({ scope: objectScope, id })
+                  let notice: CloudKey
+                  try {
+                    const result = record(await request(base + '/model-credentials/' + id + '/test', 'POST'))
+                    notice = result.compatible === true && result.toolCalls === true ? 'modelTestOk' : 'modelTestFailed'
+                  } catch (error) {
+                    notice = error instanceof CloudRequestFailure ? probeErrors.get(error.message) ?? 'modelTestFailed' : 'modelTestFailed'
+                  }
+                  if (current()) setModelAdmin({ scope: objectScope, id, notice })
+                }, !!adminModel)}
+                {button(t('makeDefault'), async (current) => {
+                  if (!adminModel) return
+                  const { id } = adminModel
+                  try {
+                    const result = record(await request(base + '/model-credentials/' + id + '/default', 'POST'))
+                    if (result.id !== id) throw Error('MODEL_CHANGED')
+                    if (current()) { setModelAdmin({ scope: objectScope, id }); models.refresh() }
+                  } catch {
+                    if (current()) setModelAdmin({ scope: objectScope, id, notice: 'modelDefaultFailed' })
+                  }
+                }, !!adminModel && adminModel.id !== defaultProfile?.id)}
+              </div>
+              <p className={css.notice}>{t('defaultHint')} {t('testModelHint')}</p>
+              {adminChoice?.notice && adminChoice.id === adminModel?.id &&
+                <p role={adminChoice.notice === 'modelTestOk' ? 'status' : 'alert'}>{t(adminChoice.notice)}</p>}
+              {models.status === 'error' && <p role="alert">{t('modelPageFailed')}</p>}
+            </>}
           </>)}
           {section === 'agent' && <section className={`${css.section} ${css.continueCard}`}>
             <div className={css.row}><h3>{t('continueSession')}</h3>
@@ -825,7 +878,7 @@ export function CloudPanel({
               {sandboxNotice}
               {writable && sessionNeedsRuntime && runtimeList && <p className={css.notice} role="status">{t(runtimes.length === 0 ? 'sessionAllocateSandbox'
                 : selectedRuntime?.state === 'stopped' ? 'sessionStartSandbox' : 'sessionSelectSandbox')}</p>}
-              <div className={css.group}>{select(t('credential'), credential, setCredential, credentials)}
+              <div className={css.group}>{select(t('credential'), newCredential, setCredential, credentials)}
                 {models.page?.nextCursor && <Button variant="outline" disabled={!usable || models.status === 'loadingMore'} onClick={() => { void models.more() }}>{t('moreModels')}</Button>}
                 {models.page && models.status === 'error' && <p role="alert">{t('modelPageFailed')}</p>}
                 {models.page?.truncated && <p>{t('legacyModels')}</p>}
@@ -833,7 +886,7 @@ export function CloudPanel({
                 {supportsBots && select(t('chatBotOptional'), botId, setBotId, bots)}
                 {button(t('createSession'), async (current) => {
                   const data = await request(base + '/sessions', 'POST', {
-                    runtimeId: runtime, credentialId: credential, ...(desktopAvailable && desktop ? { desktopId: desktop } : {}),
+                    runtimeId: runtime, credentialId: newCredential, ...(desktopAvailable && desktop ? { desktopId: desktop } : {}),
                     ...(bot ? { bot: { id: bot.id, revision: bot.revision } } : {}), title: name || t('session'),
                   }, randomUUID())
                   if (current()) {

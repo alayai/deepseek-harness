@@ -4,6 +4,15 @@ import * as oidc from 'openid-client'
 import { z } from 'zod'
 import { serverOrigin, ServerTransport } from './transport.ts'
 
+interface Access {
+  transport: ServerTransport
+  expiresAt: number
+}
+export interface WebLogin extends Access {
+  /** Rotate the Host-only refresh grant within the original interactive login window. */
+  renew?: () => Promise<Access>
+}
+
 /** Authenticate against the configured server using nonce, state, and PKCE.
  * @param origin - validated server origin.
  * @param authorize - publishes the authorization URL for the owner's browser.
@@ -14,10 +23,25 @@ export async function nativeLogin(
   origin: string,
   authorize: (url: string) => void,
   signal: AbortSignal,
-): Promise<{ transport: ServerTransport; expiresAt: number }> {
+): Promise<WebLogin> {
   const { config } = await discoverCloudIssuer(origin, signal)
   const tokens = await interactiveGrant(config, authorize, signal)
-  return { transport: new ServerTransport(origin, tokens.access_token), expiresAt: Date.now() + (tokens.expires_in ?? 0) * 1000 }
+  const access = (grant: typeof tokens): Access => {
+    const lifetime = grant.expires_in
+    if (!grant.access_token || typeof lifetime !== 'number' || !Number.isFinite(lifetime) || lifetime <= 0) {
+      throw Error('INVALID_TOKEN_LIFETIME')
+    }
+    return { transport: new ServerTransport(origin, grant.access_token), expiresAt: Date.now() + lifetime * 1000 }
+  }
+  const issued = access(tokens)
+  let refresh = tokens.refresh_token
+  if (!refresh) return issued
+  return { ...issued, renew: async () => {
+    if (!refresh) throw Error('REFRESH_UNAVAILABLE')
+    const next = await oidc.refreshTokenGrant(config, refresh)
+    refresh = next.refresh_token ?? refresh
+    return access(next)
+  } }
 }
 
 /** @param origin - Cloud server that publishes the native client configuration.

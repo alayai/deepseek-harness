@@ -1,6 +1,6 @@
 /** Host execution target and all asynchronous login/request ownership. */
 import { requireCloudProtocol, displayCapabilities } from './compatibility.ts'
-import { nativeLogin } from './login.ts'
+import { nativeLogin, type WebLogin } from './login.ts'
 import { type CloudTransport, type DesktopBridge } from './desktop-bridge.ts'
 import { CloudApiError, serverOrigin } from './transport.ts'
 import type { CloudRequest, CloudSnapshot, CloudValue } from './types.ts'
@@ -13,6 +13,9 @@ export class CloudConnection {
   private login: { controller: AbortController; done: Promise<void> } | undefined
   private lifetime = new AbortController()
   private expiry: ReturnType<typeof setTimeout> | undefined
+  private webDeadline = 0
+  private renewWeb: WebLogin['renew']
+  private webIdentity: { id: string; sessionId: string } | undefined
   private closed = false
   private leaving: Promise<CloudSnapshot> | undefined
   private viewers = 0
@@ -91,19 +94,33 @@ export class CloudConnection {
       const authorize = (url: string) => {
         if (this.current(epoch)) this.state = { ...this.state, authorizationUrl: url }
       }
-      const result = this.desktop
-        ? await this.desktop.open(this.state.serverUrl, authorize, controller.signal, restore)
-        : await this.authenticate(this.state.serverUrl, authorize, controller.signal)
+      const desktop = this.desktop
+      let web: WebLogin | undefined = undefined
+      let result: { transport: CloudTransport; expiresAt: number }
+      if (desktop) {
+        result = await desktop.open(this.state.serverUrl, authorize, controller.signal, restore)
+      } else {
+        web = await this.authenticate(this.state.serverUrl, authorize, controller.signal)
+        result = web
+      }
+      const webDeadline = web ? Date.now() + 3_600_000 : 0
       // Retain issued authority even if cancellation or policy verification fails.
       this.transport = result.transport
       this.expiresAt = result.expiresAt
-      await result.transport.request({ path: '/me', method: 'GET', body: null, idempotencyKey: null }, controller.signal)
+      const me = await result.transport.request({ path: '/me', method: 'GET', body: null, idempotencyKey: null }, controller.signal)
       const info = await result.transport.request({ path: '/server-info', method: 'GET', body: null, idempotencyKey: null }, controller.signal)
       const execution = info !== null && typeof info === 'object' && !Array.isArray(info) ? info.execution : null
       if (execution === null || typeof execution !== 'object' || Array.isArray(execution)
         || execution.authenticatedMode !== 'cloud' || execution.localFallback !== false) throw new CloudApiError('UNSAFE_SERVER_POLICY', 409)
       requireCloudProtocol(info)
       if (!this.current(epoch) || controller.signal.aborted) return
+      if (web) {
+        this.webDeadline = webDeadline
+        if (web.renew && me && typeof me === 'object' && !Array.isArray(me) && typeof me.id === 'string' && typeof me.sessionId === 'string') {
+          this.renewWeb = web.renew
+          this.webIdentity = { id: me.id, sessionId: me.sessionId }
+        }
+      }
       this.transport = result.transport
       this.state = { ...this.state, mode: 'cloud', authorizationUrl: null, ...displayCapabilities(info) }
       if (this.expiry !== undefined) clearTimeout(this.expiry)
@@ -114,6 +131,18 @@ export class CloudConnection {
   }
 
   private armExpiry(epoch: number): void {
+    if (!this.desktop) {
+      const untilExpiry = this.expiresAt - Date.now()
+      const shouldRenew = !!this.renewWeb && this.expiresAt < this.webDeadline
+      const wait = shouldRenew ? untilExpiry - Math.min(30_000, untilExpiry / 2) : Math.min(this.webDeadline, this.expiresAt) - Date.now()
+      this.expiry = setTimeout(() => {
+        if (!this.current(epoch)) return
+        if (shouldRenew && Date.now() < this.webDeadline) void this.refreshWeb(epoch)
+        else this.suspend('SESSION_EXPIRED')
+      }, Math.max(0, wait))
+      this.expiry.unref()
+      return
+    }
     this.expiry = setTimeout(() => {
       if (!this.current(epoch)) return
       if (!this.desktop) { this.suspend('SESSION_EXPIRED'); return }
@@ -124,6 +153,31 @@ export class CloudConnection {
     this.expiry.unref()
   }
 
+  private async refreshWeb(epoch: number): Promise<void> {
+    const renew = this.renewWeb
+    if (!renew) return
+    // The hour also ends while an issuer request is in flight or the computer is asleep.
+    this.expiry = setTimeout(() => { if (this.current(epoch)) this.suspend('SESSION_EXPIRED') }, Math.max(0, this.webDeadline - Date.now()))
+    this.expiry.unref()
+    try {
+      const next = await renew()
+      if (!this.current(epoch)) return
+      const me = await next.transport.request({ path: '/me', method: 'GET', body: null, idempotencyKey: null }, this.lifetime.signal)
+      if (!this.current(epoch)) return
+      if (Date.now() >= this.webDeadline || next.expiresAt <= Date.now() || !me || typeof me !== 'object' || Array.isArray(me)
+        || !this.webIdentity || me.id !== this.webIdentity.id || me.sessionId !== this.webIdentity.sessionId) {
+        this.suspend('SESSION_EXPIRED')
+        return
+      }
+      this.transport = next.transport
+      this.expiresAt = next.expiresAt
+      clearTimeout(this.expiry)
+      this.armExpiry(epoch)
+    } catch (error) {
+      if (this.current(epoch)) this.suspend(error instanceof CloudApiError ? error.code : 'SESSION_EXPIRED')
+    }
+  }
+
   private current(epoch: number): boolean { return !this.closed && this.state.epoch === epoch }
 
   /** Permanently invalidate in-flight results for this connection generation.
@@ -131,6 +185,10 @@ export class CloudConnection {
    */
   suspend(code: string): void {
     if (this.state.mode === 'local') return
+    clearTimeout(this.expiry)
+    this.renewWeb = undefined
+    this.webIdentity = undefined
+    this.webDeadline = 0
     this.lifetime.abort(); this.viewers = 0
     this.state = { ...this.state, mode: 'cloud-suspended', epoch: this.state.epoch + 1, authorizationUrl: null, error: code }
   }
@@ -140,6 +198,7 @@ export class CloudConnection {
    * @returns bounded upstream data for the same epoch.
    */
   async request(request: CloudRequest): Promise<CloudValue> {
+    if (this.state.mode === 'cloud' && this.webDeadline && Date.now() >= this.webDeadline) this.suspend('SESSION_EXPIRED')
     if (!this.current(request.epoch) || this.state.mode !== 'cloud' || this.transport === undefined) throw new CloudApiError('CLOUD_TARGET_BLOCKED', 409)
     const viewer = request.method === 'POST' && request.path.endsWith('/viewer')
     if (viewer && this.viewers >= 4) throw new CloudApiError('DESKTOP_VIEWER_LIMIT', 409)
@@ -210,6 +269,8 @@ export class CloudConnection {
   /** Withdraw listeners only after all owned continuations have settled. */
   async dispose(): Promise<void> {
     this.closed = true
+    this.renewWeb = undefined
+    this.webIdentity = undefined
     this.desktop?.dispose()
     this.lifetime.abort(); this.viewers = 0
     this.login?.controller.abort()
