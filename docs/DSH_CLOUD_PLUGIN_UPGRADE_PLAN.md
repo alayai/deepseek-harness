@@ -24,6 +24,7 @@ This plan upgrades the current DSH cloud integration from a workspace package in
 - [Acceptance evidence](#acceptance-evidence)
 - [Related sources](#related-sources)
 
+<a id="decision"></a>
 ## Decision
 
 The DSH cloud integration will be released as `@deepseek-ai/dsh-cloud-plugin`. The current `@deepseek-ai/dsh-cloud-server` package remains as a compatibility alias for one release cycle. New installations use the plugin name. Existing installations can update through the alias before switching to the new package name.
@@ -36,6 +37,7 @@ The protocol becomes an independently versioned package named `@dsh/cloud-contra
 
 The DSH core receives one generic Desktop plugin runtime. That runtime discovers an installed adapter, starts it during the Desktop Host lifecycle, forwards bounded IPC messages, and disposes it during shutdown or plugin unload. It contains no cloud-specific business rules.
 
+<a id="current-baseline"></a>
 ## Current baseline
 
 The cloud feature already has a plugin-shaped entry. `packages/cloud/server/src/index.ts` exports an `apply(ctx)` function, registers Host and Client contributions through Cordis, and mounts cloud UI through existing DSH slots. `packages/cloud/server/src/client` contains the resource panel, cloud conversation, Bot sidebar, model settings, task history, object browser, upload recovery, and session projections.
@@ -46,6 +48,7 @@ The current cloud package also imports DSH package source through workspace Type
 
 The current runtime behavior is the reference behavior for this upgrade. Cloud login uses Host-owned credentials and PKCE. The renderer receives display-safe state and bounded business results. Cloud sessions bind a server-owned Sandbox, model credential, optional private desktop, and optional published Bot revision. Cloud mode blocks local Agent, tool, job, terminal, file, browser, and computer execution through Host admission guards. The local mode keeps the existing DSH behavior.
 
+<a id="target-architecture"></a>
 ## Target architecture
 
 The target release contains four independently versioned surfaces.
@@ -73,6 +76,7 @@ The plugin package contains these entry faces.
 
 The DSH core only consumes generic faces. It does not import `CloudPanel`, `DshCloudService`, `DesktopCloudOwner`, RustFS types, or dsh-server route names.
 
+<a id="scope"></a>
 ## Scope
 
 The upgrade includes the following work.
@@ -94,6 +98,7 @@ The upgrade excludes the following work.
 - Changing the cloud session binding model.
 - Adding knowledge base, ontology, memory, or storage product features unrelated to the plugin boundary.
 
+<a id="compatibility-policy"></a>
 ## Compatibility policy
 
 The first external plugin release uses protocol version 1 and keeps the current server API paths. A plugin must call `/server-info` before enabling cloud controls. It checks the server ID, protocol version, minimum client version, execution mode, local fallback policy, and required capabilities.
@@ -114,6 +119,7 @@ Package compatibility uses peer ranges for DSH faces and exact protocol major ve
 
 The old package name `@deepseek-ai/dsh-cloud-server` remains a forwarding package for one release cycle. It exposes the same faces and prints a migration diagnostic through the plugin manager. The forwarding package contains no second implementation.
 
+<a id="upgrade-phases"></a>
 ## Upgrade phases
 
 The phases are sequential. Each phase has a deliverable and an exit gate. A later phase cannot replace missing evidence from an earlier phase.
@@ -186,6 +192,7 @@ After the compatibility period, publish the final alias removal notice. Update d
 
 The old package name is removed only after install telemetry, support records, and acceptance results show no supported deployment still resolves it. The removal is a package-level change and does not alter cloud session data or dsh-server resources.
 
+<a id="technical-migration"></a>
 ## Technical migration
 
 ### Host and Remote
@@ -220,6 +227,7 @@ The server repository keeps its current API, Worker, console, deployment, and mi
 
 No database migration is required for the source extraction itself. A database migration is required only when a later server release changes server-owned data, and that migration remains in the dsh-server release process.
 
+<a id="security-and-isolation"></a>
 ## Security and isolation
 
 The plugin uses a Host-owned transport. Client renderers request bounded operations through Remote. The Host attaches access tokens and validates the active cloud epoch before returning a result.
@@ -228,8 +236,9 @@ Cloud mode continues to block local Agent steps, local tools, jobs, terminals, f
 
 The server continues to enforce tenant, Workspace, role, resource ownership, runtime state, Bot revision, object scope, quota, and operation authorization. Client-side disabled controls provide guidance. Server authorization remains the source of execution permission.
 
-The plugin package is distributed with a checksum and provenance record. Release automation verifies the tarball contents, package exports, generated contract version, and absence of server infrastructure dependencies. Profile installation records the package name, version, checksum, and DSH build identity.
+The plugin package is distributed with a SHA-256 checksum and package publisher identity record. Release automation verifies the tarball contents, package exports, generated contract version, and absence of server infrastructure dependencies. Profile installation records the package name, version, checksum, and DSH build identity.
 
+<a id="upgrade-and-rollback"></a>
 ## Upgrade and rollback
 
 The upgrade changes the DSH package graph and plugin artifact. It does not rewrite cloud sessions, Bot revisions, Sandbox files, RustFS objects, or local Session data.
@@ -248,6 +257,7 @@ The rollback sequence restores the previous plugin artifact and profile manifest
 
 The server update sequence remains independent. If a server update changes the protocol range, deploy the server first, run compatibility checks, then update the plugin. If the server must roll back, restore a server version whose protocol range includes the installed plugin.
 
+<a id="test-matrix"></a>
 ## Test matrix
 
 | Area | Required checks | Evidence |
@@ -261,10 +271,11 @@ The server update sequence remains independent. If a server update changes the p
 | Web | Login, cloud panel, right sidebar, conversation, logout, local mode | Browser acceptance record |
 | Windows | Install, startup, PKCE callback, cloud chat, plugin update, rollback | Windows Desktop acceptance record |
 | Recovery | Network loss, token expiry, server suspension, failed revoke, unknown operation | Failure matrix and recovery report |
-| Security | Renderer token absence, tenant isolation, Workspace isolation, package provenance | Security test report |
+| Security | Renderer token absence, tenant isolation, Workspace isolation, package publisher identity and tarball checksum | Security test report |
 
 The plugin test suite runs against a DSH fixture profile with a packed artifact. Workspace source resolution is retained only for plugin development and unit tests. The release gate must exercise the installed artifact path.
 
+<a id="observability"></a>
 ## Observability
 
 Every cloud plugin load records package name, package version, checksum, DSH build identity, protocol version, and server identity without recording tokens. Login, logout, protocol rejection, plugin reload, adapter disposal, and local execution fence changes emit structured diagnostics.
@@ -273,6 +284,7 @@ Every request retains the server operation ID or idempotency key when the protoc
 
 The plugin manager exposes the resolved plugin package and compatibility result. The cloud panel exposes user-facing recovery actions for protocol mismatch, unavailable Worker, missing Sandbox, expired authentication, and unconfirmed cleanup.
 
+<a id="risk-register"></a>
 ## Risk register
 
 | Risk | Impact | Mitigation | Release gate |
@@ -286,6 +298,7 @@ The plugin manager exposes the resolved plugin package and compatibility result.
 | Plugin unload during an operation | User loses the ability to reconcile work | Preserve operation ID, abort local viewers, never replay | Reload and unknown-result tests |
 | Renderer receives sensitive state | Credential exposure | Host-only token handling and bounded Remote values | Renderer inspection test |
 
+<a id="release-checklist"></a>
 ## Release checklist
 
 Before publishing the first external plugin release, complete every item below.
@@ -300,10 +313,11 @@ Before publishing the first external plugin release, complete every item below.
 - Web and installed Windows Desktop acceptance records exist.
 - The server compatibility report and plugin compatibility matrix agree.
 - The old package alias resolves the new implementation and carries a removal notice.
-- Tarball contents, checksum, provenance, and package exports are recorded.
+- Tarball contents, SHA-256 checksum, package publisher identity, and package exports are recorded.
 - Upgrade and rollback instructions have been executed against a disposable profile.
 - No database migration is claimed for source extraction unless a server-owned schema change exists.
 
+<a id="acceptance-evidence"></a>
 ## Acceptance evidence
 
 The upgrade is complete when a reviewer can reproduce these results from a fresh profile.
@@ -320,11 +334,12 @@ The upgrade is complete when a reviewer can reproduce these results from a fresh
 
 The evidence set includes the packed plugin checksum, clean profile manifest, protocol report, Host and Client test results, Web record, Windows record, rollback record, and any explicitly unverified platform or production controls.
 
+<a id="related-sources"></a>
 ## Related sources
 
 - [Cloud plugin package](../packages/cloud/server/README.md)
-- [Cloud client integration guide](DSH_CLIENT_INTEGRATION.md)
-- [Cloud native integration report](DSH_NATIVE_INTEGRATION_REPORT.md)
-- [Cloud plugin and Bot integration plan](DSH_CLOUD_PLUGIN_AND_BOT_INTEGRATION_PLAN.md)
-- [DSH server package](../../dsh-server/README.md)
-- [DSH server package manifest](../../dsh-server/package.json)
+- [Cloud client integration guide](https://github.com/alayai/dsh-server/blob/main/docs/DSH_CLIENT_INTEGRATION.md)
+- [Cloud native integration report](https://github.com/alayai/dsh-server/blob/main/docs/DSH_NATIVE_INTEGRATION_REPORT.md)
+- [Cloud plugin and Bot integration plan](https://github.com/alayai/dsh-server/blob/main/docs/DSH_CLOUD_PLUGIN_AND_BOT_INTEGRATION_PLAN.md)
+- [DSH server package](https://github.com/alayai/dsh-server/blob/main/README.md)
+- [DSH server package manifest](https://github.com/alayai/dsh-server/blob/main/package.json)

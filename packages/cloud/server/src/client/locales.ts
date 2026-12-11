@@ -1,5 +1,8 @@
 /** Cloud UI copy, separate from DeepSeek platform login. */
 export const en = {
+  botDraftCreate: 'Create', botDraftCancel: 'Cancel', botDraftClose: 'Close', botDraftCreating: 'Creating…', botDraftName: 'New Bot',
+  botNameExample: 'e.g. Release assistant', botRoleExample: 'Optional · What does this Bot do?', botInstructionsExample: 'Optional · How should this Bot work?', botCreateFailed: 'Creation could not be confirmed. Check your connection and try again.',
+  continueSession: 'Continue a conversation', newConversationSetup: 'Start a new conversation', noConversationsYet: 'No conversations in this workspace yet.',
   refreshBotList: 'Refresh Bot list', toggleBotSidebar: 'Toggle Bot sidebar', botDirectoryFailed: 'Could not load cloud Bots. Refresh the list to try again.', noCloudBots: 'No active Bots in this workspace.',
   chatHistoryWindow: 'Showing the most recent part of this conversation.',
   taskLatest: 'Refresh latest tasks', taskHistoryFailed: 'Could not read task history. Refresh to try again.',
@@ -66,6 +69,9 @@ export const en = {
   organization: 'Tenants and workspaces', chooseWorkspace: 'Choose a tenant and workspace to use cloud resources.',
   refreshTenants: 'Refresh tenants', refreshWorkspaces: 'Refresh workspaces', refreshResources: 'Refresh resources',
   moreWorkspaces: 'Load more workspaces', workspacePageFailed: 'Could not load this workspace page. Retry using the same button.',
+  workspaceReadOnly: 'This workspace is read only. You can view its Bots and models.',
+  noContentAccess: 'You can see this workspace, but you are not a member. Select another workspace or request access.',
+  accessReadFailed: 'Could not check your workspace permissions. Try again.',
   moreSessions: 'Load older conversations', sessionPageFailed: 'Could not load older conversations. Try again.',
   legacySessions: 'This server shows only the latest 100 conversations. Update the API to browse older ones.',
   taskReference: 'Latest submitted task', queryTask: 'Query original task',
@@ -131,6 +137,9 @@ export type CloudKey = keyof typeof en
 export const zh: Record<CloudKey, string> = {
   chatHistoryWindow: '当前仅显示这段会话最近的记录。',
   taskLatest: '刷新最近任务', taskHistoryFailed: '未能读取任务历史，请刷新重试。',
+  botDraftCreate: '创建', botDraftCancel: '取消', botDraftClose: '关闭', botDraftCreating: '正在创建…', botDraftName: '新 Bot',
+  botNameExample: '例如：发布助手', botRoleExample: '选填，例如：项目协调员', botInstructionsExample: '选填，描述你希望 Bot 如何工作', botCreateFailed: '暂时无法确认创建结果，请检查连接后重试。',
+  continueSession: '继续会话', newConversationSetup: '发起新会话', noConversationsYet: '这个工作空间还没有会话。',
   refreshBotList: '刷新 Bot 列表', toggleBotSidebar: '展开或收起 Bot 侧栏', botDirectoryFailed: '无法读取云端 Bot，请刷新列表重试。', noCloudBots: '当前工作空间没有可用的 Bot。',
   workspaceModels: '工作空间模型', manageModels: '管理云端模型', noWorkspaceModels: '此工作空间尚未配置模型。',
   moreModels: '加载更多模型', modelPageFailed: '未能读取下一页模型，请点击「加载更多模型」重试。',
@@ -195,6 +204,9 @@ export const zh: Record<CloudKey, string> = {
   organization: '租户与工作空间管理', chooseWorkspace: '请选择租户和工作空间，再使用云端资源',
   refreshTenants: '刷新租户', refreshWorkspaces: '刷新工作空间', refreshResources: '刷新资源',
   moreWorkspaces: '加载更多工作空间', workspacePageFailed: '未能读取这页工作空间，请用刚才的按钮重试。',
+  workspaceReadOnly: '当前工作空间为只读，可以查看 Bot 和模型。',
+  noContentAccess: '你可以看到这个工作空间，但不是空间成员。请选择其他空间或申请访问。',
+  accessReadFailed: '未能读取工作空间权限，请重试。',
   moreSessions: '加载更早的会话', sessionPageFailed: '未能读取更早的会话，请重试。',
   legacySessions: '此服务端仅返回最近 100 个会话，更新 API 后可查找更早的对话。',
   taskReference: '最近提交的任务', queryTask: '查询原任务',

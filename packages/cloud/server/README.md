@@ -35,7 +35,7 @@ Refresh and choose a tenant and workspace, then refresh resources. The Sandbox, 
 
 In **Files**, edit UTF-8 text up to 16 KiB. If a save response is lost, reconnect with the same account and reopen the same sandbox. **Check original save** checks the receipt without sending another write. Drafts stay in this Client until logout or reload. After cancellation, timeout, or a version conflict, copy the draft before reopening the file to compare it. Before publishing to RustFS, check the displayed source path; publication uses the bytes from that read.
 
-In cloud mode, open **Cloud resources → Conversation** to create or select a session, then choose **Go to cloud conversations**. The main panel lists the selected Workspace’s cloud sessions and sends text directly to dsh-server. Enter sends and Shift+Enter adds a line. Cloud resources continue to open from the main panel.
+In cloud mode, open **Cloud resources → Conversation** to select an existing session and choose **Go to cloud conversations**. Use the Bot sidebar’s **+** or **Create cloud Bot** in this panel to open the same dialog. Enter a name and, optionally, a role and instructions. Select **Create** to use the new Bot in a conversation. Expand **Start a new conversation** to choose its sandbox, model, and optional Bot. Connection controls and the read-only local archive are under **Settings**. The main panel lists the selected Workspace’s cloud sessions and sends text directly to dsh-server. Enter sends and Shift+Enter adds a line. Cloud resources continue to open from the main panel.
 
 The main conversation uses the shared DSH composer, user message bubbles, Markdown and expandable tool rows. The cloud Bot filter groups existing conversations without changing their pinned revisions. With DS Bot active, its sidebar and chat components display the cloud conversation. Creating a Bot selects it for a new conversation and leaves existing bindings unchanged. In Conversation, select a running sandbox and a model credential. If the workspace has no sandbox, use **Allocate sandbox** there. In the Sandbox tab, **Add sandbox** creates and selects a separate sandbox in the same workspace. If the selected sandbox is stopped, choose **Start**. A private desktop is optional. Without its presentation plugin, **Native chat layout** switches the fallback layout. The Tasks tab pages through the selected sandbox’s history; its newest page refreshes automatically.
 
@@ -65,11 +65,17 @@ Sign-in requires server-info cloud protocol 1 and a client range containing 1. M
 
 ### Composition
 
-This package has no plugin configuration fields. The application selects its generated Remote through API Remotes and mounts its Host and Client halves with the following row. It does not declare a profile-layer bundle; the dsh-server service tarball is not a Desktop plugin to install.
+The Web composition mounts both halves of the plugin. Set the optional `serverUrl` on the existing row to change the initial address in **DSH cloud**. For example, use this profile patch when the Host and Plat API run on the same machine:
 
 ```yaml
-- name: "@deepseek-ai/dsh-cloud-server"
+- id: dsh-cloud-server
+  config:
+    serverUrl: http://127.0.0.1:17840
 ```
+
+Enter the API origin without `/api/v1` or an identity-provider path. The default remains `http://localhost:17800`. The patch does not start sign-in or replace a saved Desktop account. To change servers, sign out first.
+
+When the server advertises Workspace access reports, choosing a tenant loads its workspaces. A viewer can inspect Bots and models. Editors can use private sandboxes and conversations. Workspace admins can also save model credentials and create Bots. Tenant management rights alone do not give access to workspace content. The panel hides actions the server explicitly disables, such as adding another sandbox, publishing to RustFS, or opening a private desktop.
 
 -----
 
@@ -143,7 +149,7 @@ The cloud view has the following constraints.
 - The desktop view opens an interactive noVNC window through a Host-owned loopback WebSocket bridge. Upstream bearer tokens and tickets stay in the Host. The viewer URL carries a short-lived random capability and works only on the Host machine; suspension/logout closes the bridge. Video is not embedded in the sidebar.
 - Changing the browsing sandbox clears the private desktop selection. Select a desktop in the new sandbox; the panel checks its runtime and state before enabling controls. A stopped desktop can be started; connecting, taking a screenshot, typing and browsing require a confirmed running desktop. Use **Recheck desktop** if its state changes elsewhere. Switching targets while a request is in flight discards its late viewer or screenshot response; it does not cancel accepted server work.
 - Updated API/Worker and `dsh-agent:0.4.2` register restricted `cloud_computer`/`cloud_browser` tools only for desktop-bound sessions. Browsing remains offline. Model screenshot attachments and real vision-task acceptance remain open, as does complete local Bot adaptation.
-- Restarting the Web Host starts a local session. Desktop can restore the same device session from the OS credential store. If startup cannot reach the identity provider before renewal, reconnect to the same server or sign out once the network returns. If rotation or revocation remains unconfirmed, Desktop blocks local execution and a new sign-in, including after restart. An expired access token does not confirm revocation.
+- Restarting the Web Host starts a local session. Desktop can restore the same device session from the OS credential store. If startup cannot reach the identity provider before renewal, reconnect to the same server or sign out once the network returns. If the server confirms revocation of the saved session ID and original sign-in time, you can sign out or start a new sign-in. An expired token or an unconfirmed rotation or revocation does not release the saved login, even after restart.
 - Admission controls cover registered application paths; trusted plugins that access the operating system directly require separate confinement. Windows installed-Desktop acceptance remains separate from Web verification.
 
 <a id="dev-note"></a>

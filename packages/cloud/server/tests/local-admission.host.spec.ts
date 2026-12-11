@@ -24,17 +24,24 @@ function caller(ctx: Context, principal: Principal) {
   }
   return ctx.extend({ invocation }).dshCloud
 }
-async function fixture() {
+async function fixture(config?: { serverUrl: string }) {
   const ctx = new Context(), guard = vi.fn(), toolGuard = vi.fn(), drain = vi.fn(async () => {})
   ctx.provide('agents', { list: () => [] } as never)
   ctx.provide('jobs', { list: () => [] } as never)
   ctx.provide('tools', { guard: toolGuard } as never)
   ctx.provide('typertGateway', { guard, drain } as never)
-  await ctx.plugin(DshCloudService)
+  await ctx.plugin(DshCloudService, config)
   return { ctx, owner: caller(ctx, { kind: 'owner' }), guard, toolGuard, drain }
 }
 
 describe('local read admission in cloud mode', () => {
+  it('uses the configured Plat origin without starting login or draining the local target', async () => {
+    const { ctx, owner, drain } = await fixture({ serverUrl: 'http://127.0.0.1:17840/' })
+    try {
+      expect(owner.state()).toMatchObject({ mode: 'local', serverUrl: 'http://127.0.0.1:17840', authorizationUrl: null })
+      expect(drain).not.toHaveBeenCalled()
+    } finally { await ctx.fiber.dispose() }
+  })
   it.each(['authenticating', 'cloud', 'cloud-suspended'] as const)('allows plugin display and directory selection over HTTP and RPC while %s', async (mode) => {
     const { ctx, owner, guard, toolGuard, drain } = await fixture()
     try {

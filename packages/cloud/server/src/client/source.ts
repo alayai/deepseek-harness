@@ -22,7 +22,7 @@ export interface CloudSourceOwner {
  * @returns source owner; dispose stops publication and subsequent polling.
  */
 export function createCloudSource(read: () => Promise<CloudSnapshot>): CloudSourceOwner {
-  let snapshot: CloudSnapshot = { mode: 'local', epoch: 0, serverUrl: 'http://localhost:17800', authorizationUrl: null, error: null }
+  let snapshot: CloudSnapshot = { mode: 'local', epoch: 0, serverUrl: '', authorizationUrl: null, error: null }
   const listeners = new Set<() => void>()
   let observed = false
   let closed = false

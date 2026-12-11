@@ -40,6 +40,36 @@ function props(mode: CloudSnapshot['mode'] = 'local', epoch = 8): CloudPanelProp
 }
 
 describe('cloud workspace UI', () => {
+  it('opens the permitted Plat catalogs without exposing unsupported desktop, storage or admin actions', async () => {
+    const f = props('cloud')
+    const host: CloudSnapshot = { mode: 'cloud', epoch: 8, serverUrl: 'http://127.0.0.1:17840', authorizationUrl: null,
+      error: null, workspaceAccess: true, unavailable: ['storage', 'privateDesktop', 'additionalSandboxes', 'tenantCreation', 'localBotExport'] }
+    f.useCloud = select => select(host)
+    const api = vi.mocked(f.call).mockImplementation(async ({ path }) => {
+      if (path === '/me/tenants') return [{ id: 't', name: 'Plat Demo', role: 'member' }]
+      if (path.endsWith('/workspaces')) return { items: [{ id: 'w', tenantId: 't', name: 'Team' }], nextCursor: null }
+      if (path === '/server-info') return { capabilities: { workspaceBots: true } }
+      return { items: [], nextCursor: null }
+    })
+    render(<CloudPanel {...f} />)
+    await screen.findByRole('option', { name: 'Plat Demo' })
+    fireEvent.change(screen.getByRole('combobox', { name: zh.tenant }), { target: { value: 't' } })
+    await screen.findByRole('option', { name: 'Team' })
+    fireEvent.change(screen.getByRole('combobox', { name: zh.workspace }), { target: { value: 'w' } })
+    act(() => { f.viewActions.access('read') })
+    await screen.findByText(zh.workspaceReadOnly)
+    expect(screen.queryByRole('button', { name: zh.desktop })).toBeNull()
+    expect(screen.queryByRole('button', { name: zh.allocate })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: zh.settings }))
+    expect(screen.queryByRole('button', { name: zh.saveCredential })).toBeNull()
+    expect(screen.queryByRole('button', { name: zh.createWorkspace })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: zh.files }))
+    expect(screen.queryByText(zh.uploadHint)).toBeNull()
+    expect(api.mock.calls.every(([r]) => r.method === 'GET' && !r.path.endsWith('/desktops'))).toBe(true)
+    act(() => { f.viewActions.access('admin'); f.viewActions.section('overview') })
+    expect(screen.getByRole('button', { name: zh.allocate })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: zh.addSandbox })).toBeNull()
+  })
   const deskA = '31000000-0000-4000-8000-000000000001', runA = '31000000-0000-4000-8000-000000000002'
   const runB = '31000000-0000-4000-8000-000000000003', op = '31000000-0000-4000-8000-000000000004'
   const deskBase = '/tenants/t/workspaces/w', deskPath = deskBase + '/desktops/' + deskA
@@ -785,7 +815,9 @@ describe('cloud workspace UI', () => {
     await screen.findByRole('option', { name: 'Conversation' })
     fireEvent.change(screen.getByRole('combobox', { name: '云端会话' }), { target: { value: '10000000-0000-4000-8000-000000000004' } })
     expect(screen.queryByRole('button', { name: zh.send })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '刷新会话绑定' }))
+    const details = screen.getByText(zh.binding, { selector: 'summary' })
+    expect(details.closest('details')?.open).toBe(false)
+    fireEvent.click(details)
     await screen.findByText('绑定已启用 · 版本 7')
     fireEvent.change(screen.getByRole('combobox', { name: '云端沙箱' }), { target: { value: '10000000-0000-4000-8000-000000000006' } })
     expect(screen.getByText(zh.browsingResource)).toBeTruthy()
@@ -881,12 +913,19 @@ describe('cloud workspace UI', () => {
     render(<CloudPanel {...input} />)
     await screen.findByRole('option', { name: 'Fixture model' })
     fireEvent.change(screen.getByRole('combobox', { name: zh.credential }), { target: { value: credentialRef } })
-    await screen.findAllByText(zh.chatBotCreate)
-    fireEvent.click(screen.getAllByText(zh.chatBotCreate)[0]!)
+    const openCreator = await screen.findByRole('button', { name: zh.chatBotCreate })
+    fireEvent.click(openCreator)
+    expect(screen.getByRole('dialog', { name: zh.chatBotCreate })).toBeTruthy()
+    fireEvent.change(screen.getByRole('textbox', { name: zh.chatBotName }), { target: { value: 'Discarded draft' } })
+    fireEvent.click(screen.getByRole('button', { name: zh.botDraftCancel }))
+    expect(created).toBe(false)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(openCreator)
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: zh.botDraftCreate }).disabled).toBe(true)
     fireEvent.change(screen.getByRole('textbox', { name: zh.chatBotName }), { target: { value: 'Cloud Writer' } })
     fireEvent.change(screen.getByRole('textbox', { name: zh.chatBotRole }), { target: { value: '交付助手' } })
     fireEvent.change(screen.getByRole('textbox', { name: zh.chatBotInstructions }), { target: { value: '整理工作空间文件并汇总结果。' } })
-    fireEvent.click(screen.getByRole('button', { name: zh.chatBotCreate }))
+    fireEvent.click(screen.getByRole('button', { name: zh.botDraftCreate }))
     await screen.findByText(zh.chatBotCreated)
     expect(input.call).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', path: base + '/bots', body: {
       definition: { schemaVersion: 1, name: 'Cloud Writer', role: '交付助手', instructions: '整理工作空间文件并汇总结果。', requiredCapabilities: [] }, source: { kind: 'manual' },

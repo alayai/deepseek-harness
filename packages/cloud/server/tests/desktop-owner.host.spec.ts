@@ -155,6 +155,27 @@ describe('Electron-only refresh grants', () => {
       expect(expiry[1]).toBe(expiry[0]); expect(f.io.rotate).toHaveBeenCalledTimes(2)
     } finally { vi.restoreAllMocks() }
   })
+  it.each(['matching', 'older', 'absent'] as const)('checks %s revocation evidence on startup logout', async (proof) => {
+    const f = fixture(), sessionId = randomUUID()
+    await f.open()
+    f.owner.detach()
+    f.store.replace(JSON.stringify({ ...JSON.parse(f.store.load()!), session: sessionId, authenticatedAt: 120 }))
+    f.io.transport = (url, token) => new ServerTransport(url, token, async () => Response.json({
+      error: { code: 'SESSION_REVOKED' }, meta: proof === 'absent' ? {} : {
+        revokedLogin: { sessionId, authenticatedAt: proof === 'matching' ? 120 : 119 },
+      },
+    }, { status: 401 }))
+    const owner = f.restart()
+    if (proof === 'matching') {
+      await owner.logout()
+      expect(f.store.journal()).toBeNull()
+    } else {
+      await expect(owner.logout()).rejects.toThrow('SESSION_REVOKED')
+      await expect(owner.logout()).rejects.toThrow('DESKTOP_REVOCATION_UNCONFIRMED')
+      expect(f.store.journal()?.revocationPending).toBe(true)
+    }
+    expect(f.store.load()).toBeNull()
+  })
   it('keeps an interrupted startup rotation pending across restart and explicit logout', async () => {
     const f = fixture()
     await f.open(); f.owner.detach()

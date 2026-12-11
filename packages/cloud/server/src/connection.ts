@@ -1,5 +1,5 @@
 /** Host execution target and all asynchronous login/request ownership. */
-import { requireCloudProtocol } from './compatibility.ts'
+import { requireCloudProtocol, displayCapabilities } from './compatibility.ts'
 import { nativeLogin } from './login.ts'
 import { type CloudTransport, type DesktopBridge } from './desktop-bridge.ts'
 import { CloudApiError, serverOrigin } from './transport.ts'
@@ -7,7 +7,7 @@ import type { CloudRequest, CloudSnapshot, CloudValue } from './types.ts'
 
 /** One Host instance owns cloud authority; local is never a network-error recovery state. */
 export class CloudConnection {
-  private state: CloudSnapshot = { mode: 'local', epoch: 0, serverUrl: 'http://localhost:17800', authorizationUrl: null, error: null }
+  private state: CloudSnapshot
   private transport: CloudTransport | undefined
   private expiresAt = 0
   private login: { controller: AbortController; done: Promise<void> } | undefined
@@ -24,15 +24,17 @@ export class CloudConnection {
     'WORKER_UNAVAILABLE', 'DESKTOP_UNAVAILABLE', 'SERVICE_NOT_ENABLED',
     'AGENT_UNAVAILABLE', 'WORKER_FILE_PROTOCOL_UNAVAILABLE',
     'SANDBOX_POOL_FULL',
-    'STORAGE_UNAVAILABLE', 'STORAGE_SCAN_BUSY', 'STORAGE_SCAN_UNAVAILABLE',
+    'MODEL_CONFIG_UNAVAILABLE', 'MODEL_KEY_UNAVAILABLE', 'STORAGE_UNAVAILABLE', 'STORAGE_SCAN_BUSY', 'STORAGE_SCAN_UNAVAILABLE',
     'UPLOAD_FINALIZE_FAILED', 'ASYNC_SCAN_DISABLED',
   ])
   // These deny a particular action. Membership revocation, CSRF and unrecognized
   // access failures still invalidate the current authority.
-  private static readonly operationDenied = new Set(['FORBIDDEN', 'OWNER_REQUIRED', 'UPLOAD_OWNER_REQUIRED', 'INVITATION_IDENTITY_MISMATCH'])
+  private static readonly operationDenied = new Set(['FORBIDDEN', 'OWNER_REQUIRED', 'UPLOAD_OWNER_REQUIRED', 'INVITATION_IDENTITY_MISMATCH',
+    'MODEL_ADMIN_REQUIRED', 'WORKSPACE_WRITE_REQUIRED'])
 
   constructor(private readonly drain: (signal: AbortSignal) => Promise<void>, private readonly authenticate = nativeLogin,
-    private readonly desktop?: DesktopBridge) {
+    private readonly desktop?: DesktopBridge, origin = 'http://localhost:17800') {
+    this.state = { mode: 'local', epoch: 0, serverUrl: serverOrigin(origin), authorizationUrl: null, error: null }
     if (desktop) {
       // Keep local execution closed until the parent has checked its non-secret recovery marker.
       this.state = { ...this.state, mode: 'authenticating' }
@@ -41,8 +43,8 @@ export class CloudConnection {
         try {
           const target = await desktop.startup()
           if (!this.current(epoch) || controller.signal.aborted) return
-          if (!target) { this.state = { ...this.state, mode: 'local' }; return }
-          this.state = { ...this.state, serverUrl: serverOrigin(target.origin) }
+          if (!target) { this.state = { ...this.snapshot(), mode: 'local' }; return }
+          this.state = { ...this.snapshot(), serverUrl: serverOrigin(target.origin) }
           if (target.state === 'blocked') { this.suspend('DESKTOP_AUTH_PAUSED'); return }
           await this.performLogin(controller, epoch, true)
         } catch { if (this.current(epoch)) this.suspend('DESKTOP_AUTH_PAUSED') }
@@ -103,7 +105,7 @@ export class CloudConnection {
       requireCloudProtocol(info)
       if (!this.current(epoch) || controller.signal.aborted) return
       this.transport = result.transport
-      this.state = { ...this.state, mode: 'cloud', authorizationUrl: null }
+      this.state = { ...this.state, mode: 'cloud', authorizationUrl: null, ...displayCapabilities(info) }
       if (this.expiry !== undefined) clearTimeout(this.expiry)
       this.armExpiry(epoch)
     } catch (error) {
@@ -154,6 +156,7 @@ export class CloudConnection {
     try {
       const value = await pending
       if (!this.current(request.epoch) || this.snapshot().mode !== 'cloud') throw new CloudApiError('STALE_CLOUD_RESULT', 409)
+      if (request.method === 'GET' && request.path === '/server-info') this.state = { ...this.state, ...displayCapabilities(value) }
       return value
     } catch (error) {
       const operationFailure = error instanceof CloudApiError && (

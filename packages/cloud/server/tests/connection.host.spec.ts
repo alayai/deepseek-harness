@@ -99,6 +99,8 @@ describe('Host-owned cloud target', () => {
   })
   it.each([
     [403, 'FORBIDDEN', 'cloud'], [403, 'UPLOAD_OWNER_REQUIRED', 'cloud'],
+    [403, 'MODEL_ADMIN_REQUIRED', 'cloud'], [403, 'WORKSPACE_WRITE_REQUIRED', 'cloud'],
+    [403, 'IDENTITY_DISABLED', 'cloud-suspended'], [401, 'MODEL_ADMIN_REQUIRED', 'cloud-suspended'],
     [403, 'MEMBER_DISABLED', 'cloud-suspended'], [403, 'CSRF_REJECTED', 'cloud-suspended'],
     [401, 'STORAGE_SCAN_BUSY', 'cloud-suspended'], [503, 'UPSTREAM_FAILURE', 'cloud-suspended'],
   ] as const)('handles %i %s as %s', async (status, code, mode) => {

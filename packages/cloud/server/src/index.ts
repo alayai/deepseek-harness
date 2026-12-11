@@ -1,5 +1,6 @@
 /** dsh-server integration: Host authentication, cloud API and local admission policy. */
 import { Context } from '@deepseek-ai/cordis'
+import { z } from 'zod'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-gateway'
@@ -44,14 +45,15 @@ function allowsLocalManagement(namespace: string, method: string): boolean {
 /** Own cloud authority separately from DeepSeek platform accounts and local Session controllers. */
 export class DshCloudService extends TypertRemoteService {
   static inject = ['agents', 'tools', 'jobs', 'typertGateway']
+  static Config = z.object({ serverUrl: z.string().optional() }).default({})
   private readonly cloud: CloudConnection
   private readonly localReads = new AbortController()
   private readsInFlight = 0
   private readonly localHttp = new Set<{ request: IncomingMessage; done: Promise<void> }>()
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, config: { serverUrl?: string | undefined } = {}) {
     super(ctx, 'dshCloud', { namespace: 'dshCloud' })
-    this.cloud = new CloudConnection(signal => this.drainLocal(signal), undefined, desktopBridge())
+    this.cloud = new CloudConnection(signal => this.drainLocal(signal), undefined, desktopBridge(), config.serverUrl)
     ctx.on('connection/request', async (request, response, next) => {
       const path = new URL(request.url ?? '/', 'http://host').pathname
       if (/^\/api\/dshCloud\/(?:state|beginLogin|request|logout|readLocal|exportLocal)$/.test(path)) {  await next(); return }

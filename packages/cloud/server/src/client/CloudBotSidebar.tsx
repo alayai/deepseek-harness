@@ -3,7 +3,9 @@ import { Button, IconGlobeOutlineRegular, IconRefreshOutlineRegular } from '@dee
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CloudChatInjected } from './CloudChat.tsx'
 import { readSessionPage, readWorkspaceBots, Session, type WorkspaceBot } from './bot-directory.ts'
+import { CloudBotCreator } from './CloudBotCreator.tsx'
 import { CloudRequestFailure } from './chat-turns.ts'
+import { canUseSessions } from './view-store.ts'
 import css from './CloudPanel.module.css'
 
 // Optional child slot declared by DS Bot inside its own resizable team column.
@@ -43,9 +45,11 @@ export function CloudBotSidebar({
   wide, toggleSidebar, didNavigate, renderDirectory, t, useCloud, useView,
   viewSource, cloudSource, call, openChat, openResources,
 }: SidebarOwner & PropsLocale<'dsh.cloud'> & InjectFace<Inputs>) {
-  const { mode, serverUrl, epoch } = useCloud(value => value)
-  const { tenant, workspace, session, botFilter, botListVersion } = useView(value => value)
-  const key = JSON.stringify([mode, serverUrl, epoch, tenant, workspace, botListVersion])
+  const { mode, serverUrl, epoch, workspaceAccess } = useCloud(value => value)
+  const { tenant, workspace, session, botFilter, composeBot, botListVersion, access } = useView(value => value)
+  const writable = canUseSessions(workspaceAccess, access)
+  const ready = mode === 'cloud' && !!tenant && !!workspace && (writable || access === 'read')
+  const key = JSON.stringify([mode, serverUrl, epoch, tenant, workspace, botListVersion, access])
   const base = `/tenants/${tenant}/workspaces/${workspace}`
   const [directory, setDirectory] = useState<{ key: string; bots?: WorkspaceBot[] }>()
   const [opening, setOpening] = useState<{ key: string; id: string; failed?: 'legacySessions' | 'chatReadFailed' }>()
@@ -53,13 +57,13 @@ export function CloudBotSidebar({
   const current = () => {
     const host = cloudSource.getSnapshot(), view = viewSource.getSnapshot()
     return host.mode === 'cloud' && host.epoch === epoch && host.serverUrl === serverUrl && view.tenant === tenant &&
-      view.workspace === workspace && view.botListVersion === botListVersion
+      view.workspace === workspace && view.botListVersion === botListVersion && view.access === access
   }
   const get = (path: string) => call({ epoch, path, method: 'GET', body: null, idempotencyKey: null })
   useEffect(() => {
     let live = true
     const valid = () => live && current()
-    if (mode === 'cloud' && tenant && workspace) void readWorkspaceBots(base, get, valid).then((bots) => {
+    if (ready) void readWorkspaceBots(base, get, valid).then((bots) => {
       if (valid()) setDirectory({ key, bots })
     }).catch(() => { if (valid()) setDirectory({ key }) })
     return () => { live = false; seq.current++ }
@@ -67,7 +71,7 @@ export function CloudBotSidebar({
   const sessionKey = JSON.stringify([key, session])
   const [bound, setBound] = useState<{ key: string; id: string }>()
   useEffect(() => {
-    if (botFilter || !session || !tenant || !workspace || mode !== 'cloud') return
+    if (botFilter || !session || !ready || !writable) return
     let live = true
     void get(base + '/sessions/' + session).then((value) => {
       const row = Session.parse(value)
@@ -78,7 +82,8 @@ export function CloudBotSidebar({
   }, [sessionKey, botFilter, call])
   const selectedBot = botFilter || (bound?.key === sessionKey ? bound.id : '')
   const choose = async (id: string) => {
-    if (!current()) return
+    if (!ready || !current()) return
+    if (!writable) { viewSource.actions.openBot(id, ''); openResources(); didNavigate(); return }
     const ticket = ++seq.current, view = viewSource.getSnapshot()
     const valid = () => current() && ticket === seq.current && viewSource.getSnapshot().session === view.session &&
       viewSource.getSnapshot().botFilter === view.botFilter
@@ -106,39 +111,50 @@ export function CloudBotSidebar({
   }
   const data = directory?.key === key ? directory : undefined
   const resources = () => { seq.current++; setOpening(undefined); openResources(); didNavigate() }
-  if (renderDirectory) {
-    const ready = mode === 'cloud' && !!tenant && !!workspace
-    return <>{renderDirectory({ scope: JSON.stringify([mode, serverUrl, epoch, tenant, workspace]), title: t('chatBotList'), bots: ready ? data?.bots ?? [] : [], selected: selectedBot,
-      busyId: opening?.key === key && !opening.failed ? opening.id : '',
-      status: !ready ? t(mode === 'cloud' ? 'chooseWorkspace' : mode === 'local' ? 'checkingMode' : mode)
-        : !data ? t('waiting') : data.bots?.length === 0 ? t('noCloudBots') : '',
-      error: ready && data && !data.bots ? t('botDirectoryFailed') : opening?.key === key && opening.failed ? t(opening.failed) : '',
-      resourcesLabel: t('chatResources'), resources, refresh: ready ? () => { viewSource.actions.refreshBots() } : undefined,
-      create: ready && data?.bots ? () => { if (current()) { viewSource.actions.createBot(); resources() } } : undefined,
-      choose: (id) => { void choose(id) },
-    })}</>
+  const status = mode !== 'cloud' ? t(mode === 'local' ? 'checkingMode' : mode) : !workspace ? t('chooseWorkspace')
+    : t(access === 'failed' ? 'accessReadFailed' : access === 'denied' ? 'noContentAccess' : 'waiting')
+  function directoryView(create?: () => void) {
+    if (renderDirectory) {
+      return <>{renderDirectory({ scope: JSON.stringify([mode, serverUrl, epoch, tenant, workspace]), title: t('chatBotList'), bots: ready ? data?.bots ?? [] : [], selected: selectedBot,
+        busyId: opening?.key === key && !opening.failed ? opening.id : '',
+        status: !ready ? status
+          : !data ? t('waiting') : data.bots?.length === 0 ? t('noCloudBots') : '',
+        error: ready && data && !data.bots ? t('botDirectoryFailed') : opening?.key === key && opening.failed ? t(opening.failed) : '',
+        resourcesLabel: t('chatResources'), resources, refresh: ready ? () => { viewSource.actions.refreshBots() } : undefined,
+        create,
+        choose: (id) => { void choose(id) },
+      })}</>
+    }
+    return <nav className={css.sidebarBots} aria-label={t('chatBotList')}>
+      <div className={css.row}>
+        {wide && <strong>{t('chatBotList')}</strong>}
+        {create && <Button size="sm" variant="ghost" aria-label={t('chatBotCreate')} title={t('chatBotCreate')} onClick={create}>＋</Button>}
+        <Button size="sm" variant="ghost" title={t('toggleBotSidebar')} aria-label={t('toggleBotSidebar')} onClick={toggleSidebar}>{wide ? '‹' : '›'}</Button>
+      </div>
+      {!ready
+        ? <>{wide && <p>{status}</p>}
+          <Button size="sm" variant="ghost" aria-label={t('chatResources')} onClick={resources}><IconGlobeOutlineRegular size={16} />{wide && t('chatResources')}</Button></>
+        : <>
+          <Button size="sm" variant="ghost" aria-label={t('refreshBotList')} title={t('refreshBotList')} onClick={() => { viewSource.actions.refreshBots() }}>
+            <IconRefreshOutlineRegular size={16} />{wide && t('refreshBotList')}
+          </Button>
+          {!data ? <p role="status">{t('waiting')}</p> : !data.bots ? <p role="alert">{t('botDirectoryFailed')}</p>
+            : data.bots.length === 0 ? <p>{t('noCloudBots')}</p> : data.bots.map(bot =>
+              <button key={bot.id} type="button" className={css.sidebarBot} aria-label={bot.name} title={bot.name}
+                aria-pressed={selectedBot === bot.id} aria-busy={opening?.key === key && opening.id === bot.id && !opening.failed}
+                onClick={() => { void choose(bot.id) }}>
+                <span aria-hidden="true">{Array.from(bot.name)[0]}</span>{wide && <><strong>{bot.name}</strong><small>v{bot.latestRevision}</small></>}
+              </button>)}
+          {opening?.key === key && opening.failed && <p role="alert">{t(opening.failed)}</p>}
+          <Button size="sm" variant="outline" aria-label={t('chatResources')} onClick={resources}><IconGlobeOutlineRegular size={16} />{wide && t('chatResources')}</Button>
+        </>}
+    </nav>
   }
-  return <nav className={css.sidebarBots} aria-label={t('chatBotList')}>
-    <div className={css.row}>
-      {wide && <strong>{t('chatBotList')}</strong>}
-      <Button size="sm" variant="ghost" title={t('toggleBotSidebar')} aria-label={t('toggleBotSidebar')} onClick={toggleSidebar}>{wide ? '‹' : '›'}</Button>
-    </div>
-    {mode !== 'cloud' || !tenant || !workspace
-      ? <>{wide && <p>{t(mode === 'cloud' ? 'chooseWorkspace' : mode === 'local' ? 'checkingMode' : mode)}</p>}
-        <Button size="sm" variant="ghost" aria-label={t('chatResources')} onClick={resources}><IconGlobeOutlineRegular size={16} />{wide && t('chatResources')}</Button></>
-      : <>
-        <Button size="sm" variant="ghost" aria-label={t('refreshBotList')} title={t('refreshBotList')} onClick={() => { viewSource.actions.refreshBots() }}>
-          <IconRefreshOutlineRegular size={16} />{wide && t('refreshBotList')}
-        </Button>
-        {!data ? <p role="status">{t('waiting')}</p> : !data.bots ? <p role="alert">{t('botDirectoryFailed')}</p>
-          : data.bots.length === 0 ? <p>{t('noCloudBots')}</p> : data.bots.map(bot =>
-            <button key={bot.id} type="button" className={css.sidebarBot} aria-label={bot.name} title={bot.name}
-              aria-pressed={selectedBot === bot.id} aria-busy={opening?.key === key && opening.id === bot.id && !opening.failed}
-              onClick={() => { void choose(bot.id) }}>
-              <span aria-hidden="true">{Array.from(bot.name)[0]}</span>{wide && <><strong>{bot.name}</strong><small>v{bot.latestRevision}</small></>}
-            </button>)}
-        {opening?.key === key && opening.failed && <p role="alert">{t(opening.failed)}</p>}
-        <Button size="sm" variant="outline" aria-label={t('chatResources')} onClick={resources}><IconGlobeOutlineRegular size={16} />{wide && t('chatResources')}</Button>
-      </>}
-  </nav>
+  if (!ready || !data?.bots || (workspaceAccess && access !== 'admin')) return directoryView()
+  return <CloudBotCreator key={JSON.stringify([mode, serverUrl, epoch, tenant, workspace])}
+    t={t} epoch={epoch} base={base} call={call} onCreated={(id) => {
+      if (!current()) return
+      viewSource.actions.createdBot(id, session, botFilter, composeBot)
+      if (viewSource.getSnapshot().composeBot === id) resources()
+    }}>{directoryView}</CloudBotCreator>
 }

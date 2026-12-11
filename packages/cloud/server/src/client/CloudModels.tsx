@@ -10,17 +10,17 @@ type Injected = { hooks: Pick<CloudPanelInjected['hooks'], 'cloud' | 'view'>; ca
 
 /** Show only the models configured for the workspace selected in Cloud resources. */
 export function CloudModels({ t, close, useCloud, useView, call, manage }: PropsRuntime<'settings.section'> & PropsLocale<'dsh.cloud'> & InjectFace<Injected>) {
-  const { mode, epoch, serverUrl } = useCloud(value => value)
-  const { tenant, workspace } = useView(value => value)
+  const { mode, epoch, serverUrl, workspaceAccess } = useCloud(value => value)
+  const { tenant, workspace, access } = useView(value => value)
   const open = () => { close(); manage() }
   if (mode !== 'cloud') return <p role="status">{t(mode === 'local' ? 'checkingMode' : mode)}</p>
   return <section className={css.section}>
     <h3>{t('workspaceModels')}</h3>
-    {tenant && workspace
+    {tenant && workspace && (!workspaceAccess || ['read','editor','admin'].includes(access))
       ? <ModelList key={JSON.stringify([serverUrl, epoch, tenant, workspace])} t={t} epoch={epoch}
         path={`/tenants/${tenant}/workspaces/${workspace}/model-credentials`} call={call} />
-      : <p>{t('chooseWorkspace')}</p>}
-    <Button variant="outline" onClick={open}>{t(tenant && workspace ? 'manageModels' : 'chatResources')}</Button>
+      : <p>{t(!workspace ? 'chooseWorkspace' : access === 'pending' ? 'waiting' : access === 'denied' ? 'noContentAccess' : 'accessReadFailed')}</p>}
+    <Button variant="outline" onClick={open}>{t(tenant && workspace && (!workspaceAccess || access === 'admin') ? 'manageModels' : 'chatResources')}</Button>
   </section>
 }
 

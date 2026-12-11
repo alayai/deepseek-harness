@@ -4,7 +4,7 @@ import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { CloudRequest, CloudSnapshot, CloudValue } from '../src/types.ts'
 import { CloudRequestFailure } from '../src/client/chat-turns.ts'
-import { createCloudViewStore } from '../src/client/view-store.ts'
+import { createCloudViewStore, watchWorkspaceAccess } from '../src/client/view-store.ts'
 import { rememberWorkspace } from '../src/client/workspace-default.ts'
 
 const [serverId, user, tenant, workspace, other] = Array.from({ length: 5 }, () => randomUUID()) as [string,string,string,string,string]
@@ -35,6 +35,35 @@ function fixture(work: () => CloudValue | Promise<CloudValue> = () => row) {
   return { store, call, login, dispose }
 }
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+
+it('drops late administrator access after switching workspaces and rechecks on refresh', async () => {
+  const store = createCloudViewStore(), host = createSnapshotStore({ ...snapshot, workspaceAccess: true })
+  const late = Promise.withResolvers<CloudValue>()
+  const grant = { contentRead: true, contentWrite: true, memberRole: 'admin' }
+  const read = vi.fn(async ({ path }: CloudRequest): Promise<CloudValue> => {
+    if (path === base + '/workspaces/' + workspace + '/access') return late.promise
+    if (path === base + '/workspaces/' + other + '/access') return { ...grant, memberRole: 'viewer', contentWrite: false }
+    throw Error('unexpected path')
+  })
+  const dispose = watchWorkspaceAccess(host, store, read)
+  try {
+    store.actions.tenant(tenant); store.actions.workspace(workspace); store.actions.workspace(other)
+    await flush()
+    expect(store.getSnapshot().access).toBe('read')
+    late.resolve(grant); await flush()
+    expect(store.getSnapshot().access).toBe('read')
+    store.actions.tenant(tenant); store.actions.workspace(other)
+    expect(store.getSnapshot()).toMatchObject({ workspace: other, access: 'read' })
+    read.mockResolvedValueOnce({ contentRead: false, contentWrite: false, memberRole: null, manage: true })
+    store.actions.refreshBots(); await flush()
+    expect(store.getSnapshot().access).toBe('denied')
+    read.mockRejectedValueOnce(Error('offline'))
+    store.actions.refreshBots(); await flush()
+    expect(store.getSnapshot().access).toBe('failed')
+    store.actions.workspace(workspace); await flush()
+    expect(store.getSnapshot().access).toBe('admin')
+  } finally { dispose() }
+})
 
 it('remembers only the two navigation IDs across expiry and fresh login', async () => {
   const f = fixture()

@@ -1,0 +1,97 @@
+# Bilingual-pair consistency record for DSH_CLOUD_PLUGIN_UPGRADE_PLAN.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/DSH_CLOUD_PLUGIN_UPGRADE_PLAN.md
+/dsh-cloud-plugin-upgrade-plan:
+  en: 960a1cd145de2e6b
+  zh: 4d184a383164e6db
+/dsh-cloud-plugin-upgrade-plan/table-of-contents:
+  en: 5f9f9f351c81d2b3
+  zh: 279b9c80ed1fcd5d
+/dsh-cloud-plugin-upgrade-plan/decision:
+  en: 5b95aea5f8e1fcb6
+  zh: 066d8117c1dd15af
+/dsh-cloud-plugin-upgrade-plan/current-baseline:
+  en: 98db6f867f4bbc02
+  zh: fcd2ceab84cce462
+/dsh-cloud-plugin-upgrade-plan/target-architecture:
+  en: 7d2ac57ab70078ee
+  zh: edba3683c8a62e5c
+/dsh-cloud-plugin-upgrade-plan/scope:
+  en: 69d31713f74d8489
+  zh: afcb7c58d0d1d24a
+/dsh-cloud-plugin-upgrade-plan/compatibility-policy:
+  en: b6051d5c67a469ca
+  zh: 0aaf1c5e4fe4bc1e
+/dsh-cloud-plugin-upgrade-plan/upgrade-phases:
+  en: 78abac2bdf4b557a
+  zh: a4f54ce0a9c83578
+/dsh-cloud-plugin-upgrade-plan/upgrade-phases/u0-freeze-the-current-behavior:
+  en: 1a06adefd71914dd
+  zh: 66591fdd6ce408df
+/dsh-cloud-plugin-upgrade-plan/upgrade-phases/u1-extract-the-cloud-contracts:
+  en: 6dd516bc781870da
+  zh: d481c6a8eda367a4
+/dsh-cloud-plugin-upgrade-plan/upgrade-phases/u2-build-the-external-cloud-plugin:
+  en: 7b98368ae3462137
+  zh: 1f9a6f48abbdf887
+/dsh-cloud-plugin-upgrade-plan/upgrade-phases/u3-add-the-generic-desktop-plugin-runtime:
+  en: 5b9e3816e881d1a3
+  zh: 91c9bbd6ed394647
+/dsh-cloud-plugin-upgrade-plan/upgrade-phases/u4-replace-direct-dsh-imports:
+  en: 3b79704496e75349
+  zh: 3a38c6d8fd066152
+/dsh-cloud-plugin-upgrade-plan/upgrade-phases/u5-run-the-dual-package-migration:
+  en: d5dd7e934c67e418
+  zh: e2053f0692dfd8a1
+/dsh-cloud-plugin-upgrade-plan/upgrade-phases/u6-validate-the-complete-cloud-flow:
+  en: fa780938781842c2
+  zh: 0e6329fabaf3a37e
+/dsh-cloud-plugin-upgrade-plan/upgrade-phases/u7-cut-over-the-profile:
+  en: 52651e63bbaae9f8
+  zh: 715e8a6a07965ed3
+/dsh-cloud-plugin-upgrade-plan/upgrade-phases/u8-remove-the-compatibility-alias:
+  en: 7613b39b720453c5
+  zh: 7a5fdeac6fb0bfae
+/dsh-cloud-plugin-upgrade-plan/technical-migration:
+  en: 2d2957c4cd8364dc
+  zh: 05a1b4565039e384
+/dsh-cloud-plugin-upgrade-plan/technical-migration/host-and-remote:
+  en: e8f88d75f2954fc2
+  zh: 86a0a76bace94400
+/dsh-cloud-plugin-upgrade-plan/technical-migration/client-and-ui-slots:
+  en: 15e1a4b3526f233c
+  zh: 52c5bb70038a8be5
+/dsh-cloud-plugin-upgrade-plan/technical-migration/desktop-adapter:
+  en: 02a2568ceb0e6ff2
+  zh: 908c46d23a5a50aa
+/dsh-cloud-plugin-upgrade-plan/technical-migration/api-remotes-and-bundle-composition:
+  en: 7819fd8ffcd6a46e
+  zh: d596391ed29e0057
+/dsh-cloud-plugin-upgrade-plan/technical-migration/dsh-server:
+  en: fc0e3b5ee38e8ee6
+  zh: f3ab3b2629a0aaf8
+/dsh-cloud-plugin-upgrade-plan/security-and-isolation:
+  en: 1c0812fb4324d267
+  zh: afc207f4ef0ceffd
+/dsh-cloud-plugin-upgrade-plan/upgrade-and-rollback:
+  en: 1233fff038271ead
+  zh: e74202186e7cd422
+/dsh-cloud-plugin-upgrade-plan/test-matrix:
+  en: 2edb56ec569b0ca6
+  zh: 9f601de0026d3ad2
+/dsh-cloud-plugin-upgrade-plan/observability:
+  en: 310fa4850f1d40fc
+  zh: 050a32d5e5c03e71
+/dsh-cloud-plugin-upgrade-plan/risk-register:
+  en: 0baacc8b518a2985
+  zh: 4199c422cf9b202a
+/dsh-cloud-plugin-upgrade-plan/release-checklist:
+  en: cc1e52cbdc2766a6
+  zh: 25163ba420863fdc
+/dsh-cloud-plugin-upgrade-plan/acceptance-evidence:
+  en: 5a0f98d61238ac48
+  zh: 6a1ae726c190a478
+/dsh-cloud-plugin-upgrade-plan/related-sources:
+  en: 194eb5b0ea20e39e
+  zh: 341cee19a9a2094f

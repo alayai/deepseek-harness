@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto'
 import * as oidc from 'openid-client'
 import { z } from 'zod'
 import { discoverCloudIssuer, interactiveGrant } from './login.ts'
-import { serverOrigin, ServerTransport, CloudApiError } from './transport.ts'
+import { serverOrigin, ServerTransport, CloudApiError, RevokedCloudLogin } from './transport.ts'
 import { requireCloudProtocol } from './compatibility.ts'
 import type { CloudValue, CloudRequest } from './types.ts'
 
 const binding = z.object({ origin: z.string(), issuer: z.string(), client: z.string(), endpoint: z.string(),
-  user: z.string().min(1), session: z.string().min(1), sid: z.string().min(1) })
+  user: z.string().min(1), session: z.string().min(1), sid: z.string().min(1),
+  authenticatedAt: z.int().nonnegative().optional() })
 const saved = binding.extend({ version: z.literal(1), refresh: z.string().min(1) })
 type Record = z.infer<typeof saved>
 /** Nonsecret recovery permission; a pending revocation also prevents replacing the session. */
@@ -75,10 +76,10 @@ export class DesktopCloudOwner {
     // the server's jti/token-digest fallback, even if an issuer repeats a short-lived token.
     const payload = grant.access_token.split('.')[1]
     if (!payload) throw denied('DESKTOP_BINDING_UNPROVEN')
-    let sid: string
-    try { sid = z.object({ sid: z.string().min(1) }).parse(JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))).sid }
+    let claims
+    try { claims = z.object({ sid: z.string().min(1), auth_time: z.int().nonnegative().optional() }).parse(JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))) }
     catch { throw denied('DESKTOP_BINDING_UNPROVEN') }
-    return { identity, transport, expiresAt, sid }
+    return { identity, transport, expiresAt, sid: claims.sid, authenticatedAt: claims.auth_time }
   }
   private async rotated(prior: Record, config: oidc.Configuration, epoch: number, signal: AbortSignal, purpose: 'admit' | 'logout') {
     const grant = await this.io.rotate(config, prior.refresh)
@@ -88,13 +89,14 @@ export class DesktopCloudOwner {
     const next = await this.admit(prior.origin, grant, signal)
     this.current(epoch)
     signal.throwIfAborted()
-    if (next.identity.id !== prior.user || next.identity.sessionId !== prior.session || next.sid !== prior.sid) throw denied('DESKTOP_SESSION_CHANGED')
+    if (next.identity.id !== prior.user || next.identity.sessionId !== prior.session || next.sid !== prior.sid ||
+      (prior.authenticatedAt !== undefined && next.authenticatedAt !== prior.authenticatedAt)) throw denied('DESKTOP_SESSION_CHANGED')
     if (purpose === 'logout') {
       this.#logoutAuthority = next.transport
       return
     }
     // Synchronous OS operations in the singleton owner: no late logout or revoke can interleave with commit.
-    this.store.replace(JSON.stringify({ ...prior, refresh: grant.refresh_token }))
+    this.store.replace(JSON.stringify({ ...prior, authenticatedAt: next.authenticatedAt, refresh: grant.refresh_token }))
     this.store.mark({ origin: prior.origin, state: 'ready' })
     this.#active = { transport: next.transport, expiresAt: next.expiresAt }
   }
@@ -113,7 +115,12 @@ export class DesktopCloudOwner {
       this.store.remove()
       await this.rotated(prior, provider.config, epoch, signal, purpose)
     } catch (error) {
-      if (epoch === this.#epoch) this.block(origin, true)
+      if (epoch === this.#epoch) {
+        const confirmed = error instanceof RevokedCloudLogin && prior.session === error.sessionId &&
+          prior.authenticatedAt === error.authenticatedAt
+        this.block(origin, !confirmed)
+        if (confirmed && purpose === 'logout') return
+      }
       throw error instanceof CloudApiError ? error : denied()
     }
   }
@@ -161,7 +168,7 @@ export class DesktopCloudOwner {
         // Prove binding on a real rotation before putting even the first grant into the vault.
         await this.rotated({ version: 1, origin, issuer: provider.issuer, client: provider.client,
           endpoint: provider.endpoint, sid: issued.sid, user: issued.identity.id, session: issued.identity.sessionId,
-          refresh: grant.refresh_token }, provider.config, epoch, signal, 'admit')
+          authenticatedAt: issued.authenticatedAt, refresh: grant.refresh_token }, provider.config, epoch, signal, 'admit')
       } catch (error) {
         if (epoch === this.#epoch) this.block(origin, mustRevoke)
         throw error instanceof CloudApiError ? error : denied()

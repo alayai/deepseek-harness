@@ -28,6 +28,11 @@ export class CloudApiError extends Error {
   constructor(readonly code: string, readonly status: number) { super(code) }
 }
 
+/** A verified /me response names the platform session and original authentication time it rejected. */
+export class RevokedCloudLogin extends CloudApiError {
+  constructor(readonly sessionId: string, readonly authenticatedAt: number) { super('SESSION_REVOKED', 401) }
+}
+
 /** Validate a configured origin before any credential-bearing fetch.
  * @param input - configured URL with no path, userinfo, query, or fragment.
  * @returns a normalized HTTPS or development-loopback origin.
@@ -77,7 +82,16 @@ export class ServerTransport {
     })
     const raw = await responseText(response)
     if (!response.ok) {
-      const error = z.object({ error: z.object({ code: z.string().max(100) }) }).safeParse(JSON.parse(raw))
+      const body: unknown = JSON.parse(raw)
+      const error = z.object({ error: z.object({ code: z.string().max(100) }) }).safeParse(body)
+      if (path === '/me' && request.method === 'GET' && response.status === 401 && error.data?.error.code === 'SESSION_REVOKED') {
+        const proof = z.object({
+          meta: z.object({
+            revokedLogin: z.object({ sessionId: z.uuid(), authenticatedAt: z.int().nonnegative() }),
+          }),
+        }).safeParse(body)
+        if (proof.success) throw new RevokedCloudLogin(proof.data.meta.revokedLogin.sessionId, proof.data.meta.revokedLogin.authenticatedAt)
+      }
       throw new CloudApiError(error.success ? error.data.error.code : 'UPSTREAM_FAILURE', response.status)
     }
     return z.object({ data: value }).parse(JSON.parse(raw)).data

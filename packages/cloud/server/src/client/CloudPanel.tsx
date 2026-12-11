@@ -1,13 +1,13 @@
 /** Cloud workspace consumer. Every operation carries both login epoch and a captured Workspace path. */
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconGlobeOutlineRegular, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CloudRequest, CloudValue, LocalReadRequest, LocalReadResult } from '../types.ts'
 import type { CloudSource } from './source.ts'
 import type { CloudActivities } from './activity.ts'
 import { useWorkspaceModels } from './workspace-models.ts'
-import type { CloudSection, CloudViewStore } from './view-store.ts'
+import { canUseSessions, type CloudSection, type CloudViewStore } from './view-store.ts'
 import { readBinding, type CloudBinding } from './binding.ts'
 import { LocalArchive } from './LocalArchive.tsx'
 import { canonicalBotDefinition, definitionDigest, findBotExportAttempt, findBotSyncRecord, reserveBotExportAttempt, rejectBotExportAttempt, sameBotSyncScope, saveBotSyncRecord, type BotExportPreview, type BotSyncRecord, type BotSyncScope } from './bot-sync.ts'
@@ -16,6 +16,7 @@ import { CloudFileState, AuthenticatedCloudFiles } from './CloudFiles.tsx'
 import { CloudTaskHistory } from './CloudTaskHistory.tsx'
 import { RuntimeReceipts, type RuntimeAction } from './runtime-receipts.ts'
 import { CloudObjectBrowser } from './CloudObjectBrowser.tsx'
+import { CloudBotCreator } from './CloudBotCreator.tsx'
 import { CloudWorkspacePicker } from './CloudWorkspacePicker.tsx'
 import { checkDesktopOperation, readDesktop, useDesktopTarget, type DesktopOperationKind } from './desktop-target.ts'
 import css from './CloudPanel.module.css'
@@ -43,7 +44,7 @@ export interface CloudPanelInjected {
   call(input: CloudRequest): Promise<CloudValue>
 }
 export type CloudPanelProps = PropsLocale<'dsh.cloud'> & InjectFace<CloudPanelInjected>
-type Row = { id: string; name: string; runtimeId: string; state?: string }
+type Row = { id: string; name: string; runtimeId: string; state?: string; role?: string }
 const sandboxErrors = {
   SERVICE_NOT_ENABLED: 'sandboxDisabled', WORKER_UNAVAILABLE: 'sandboxWorkerUnavailable',
   RUNTIME_QUOTA_EXCEEDED: 'sandboxQuotaExceeded', GLOBAL_CAPACITY_EXCEEDED: 'sandboxCapacityExceeded',
@@ -90,6 +91,7 @@ function rows(value: CloudValue): Row[] {
       name: text(row.name) || text(row.title) || text(row.filename) || text(row.model) || text(row.id),
       runtimeId: text(row.runtimeId),
       state: text(row.state),
+      role: text(row.role),
     }
   })
 }
@@ -113,25 +115,33 @@ export function CloudPanel({
   const receipts = taskReceipts ?? ownedTaskReceipts
   const [busy, setBusy] = useState(false), [failed, setFailed] = useState(false)
   const {
-    tenant, workspace, runtime, credential, session, desktop, section,
-    composeBot: botId, botFilter, botSetupVersion, botCreateVersion,
+    tenant, workspace, runtime, credential, session, desktop, section: selectedSection, access,
+    composeBot: botId, botFilter, botSetupVersion,
   } = useView(value => value)
   const setTenant = actions.tenant, setWorkspace = actions.workspace
   const setRuntime = (value: string) => { actions.resource('runtime', value) }
   const setCredential = (value: string) => { actions.resource('credential', value) }
   const setDesktop = (value: string) => { actions.resource('desktop', value) }
-  const [server, setServer] = useState(snapshot.serverUrl)
+  const [address, setAddress] = useState<{ epoch: number; value: string }>()
+  const server = address?.epoch === snapshot.epoch && snapshot.mode !== 'cloud' ? address.value : snapshot.serverUrl
+  const storage = !snapshot.unavailable?.includes('storage')
+  const desktopAvailable = !snapshot.unavailable?.includes('privateDesktop')
+  const section = selectedSection === 'desktop' && !desktopAvailable ? 'overview' : selectedSection
+  const granted = snapshot.workspaceAccess === true
+  const readable = !granted || ['read', 'admin', 'editor'].includes(access)
+  const writable = canUseSessions(granted, access)
+  const manageContent = !granted || access === 'admin'
   const [tenants, setTenants] = useState<Row[]>([])
+  const tenantRead = useRef(0)
   const [runtimeList, setRuntimes] = useState<Row[]>()
   const runtimes = runtimeList ?? []
   const [sandboxIssue, setSandboxIssue] = useState<SandboxIssue>()
   const pendingAdd = useRef<{ scope: string; key: string }>()
   const [templates, setTemplates] = useState<ModelTemplate[]>([]), [template, setTemplate] = useState('')
   const [sessionPage, setSessionPage] = useState<SessionDirectory>()
-  const [bots, setBots] = useState<(Row & { revision: number })[]>([])
+  const [bots, setBots] = useState<(Row & { revision: number; displayName: string })[]>([])
   const setBotId = (id: string) => { actions.resource('composeBot', id) }
   const [supportsBots, setSupportsBots] = useState(false)
-  const [botName, setBotName] = useState(''), [botRole, setBotRole] = useState(''), [botInstructions, setBotInstructions] = useState('')
   const bot = bots.find(item => item.id === botId)
   const [desktops, setDesktops] = useState<Row[]>([])
   const [objectRevision, refreshObjects] = useState(0)
@@ -175,9 +185,9 @@ export function CloudPanel({
   const [scopeRetry, retryScope] = useState(0), [scopeFailure, setScopeFailure] = useState('')
   const context = JSON.stringify([snapshot.serverUrl, snapshot.epoch, snapshot.mode, runtimePath])
   const desktopScope = JSON.stringify([context, desktop])
-  const desk = useDesktopTarget(call, snapshot.epoch, base, runtime, desktop, desktopScope, section === 'desktop' && snapshot.mode === 'cloud')
+  const desk = useDesktopTarget(call, snapshot.epoch, base, runtime, desktop, desktopScope, desktopAvailable && section === 'desktop' && snapshot.mode === 'cloud')
   const activeContext = useRef(context); activeContext.current = context
-  const needsLookup = references.length > 0 && snapshot.mode === 'cloud' && !!runtime && !!workspace && !!tenant
+  const needsLookup = writable && references.length > 0 && snapshot.mode === 'cloud' && !!runtime && !!workspace && !!tenant
   useEffect(() => {
     let live = true
     if (needsLookup) void receipts.scope(snapshot.serverUrl, snapshot.epoch, runtimePath, call)
@@ -199,13 +209,21 @@ export function CloudPanel({
   }, [snapshot.epoch, snapshot.serverUrl, snapshot.mode, tenant, workspace])
   useEffect(() => { setImage(undefined); setDesktopText(''); setUrl('about:blank'); setResult(null) }, [desktopScope])
   useEffect(() => { setResult(null); setTenants([]) }, [snapshot.epoch])
+  useEffect(() => {
+    if (!granted || snapshot.mode !== 'cloud') return
+    const ticket = ++tenantRead.current
+    void call({ epoch: snapshot.epoch, method: 'GET', path: '/me/tenants', body: null, idempotencyKey: null })
+      .then((data) => { if (ticket === tenantRead.current) setTenants(rows(data)) })
+      .catch(() => { if (ticket === tenantRead.current) setFailed(true) })
+    return () => { tenantRead.current++ }
+  }, [granted, snapshot.mode, snapshot.serverUrl, snapshot.epoch, call])
   useEffect(() => { setResult(null); setFileRead(undefined) }, [fileScope])
-  useEffect(() => { setRuntimes(undefined); setSessionPage(undefined); setBots([]); setSupportsBots(false); setTemplates([]); setTemplate(''); setDesktops([]); setApiKey(''); setFile(undefined); setUploadState(undefined); setBotName(''); setBotRole(''); setBotInstructions(''); setFolderSelection(undefined) }, [snapshot.epoch, snapshot.serverUrl, snapshot.mode, tenant, workspace])
+  useEffect(() => { setRuntimes(undefined); setSessionPage(undefined); setBots([]); setSupportsBots(false); setTemplates([]); setTemplate(''); setDesktops([]); setApiKey(''); setFile(undefined); setUploadState(undefined); setFolderSelection(undefined) }, [snapshot.epoch, snapshot.serverUrl, snapshot.mode, tenant, workspace])
   const needsModels = section === 'agent' || section === 'settings'
   const models = useWorkspaceModels(call, snapshot.epoch, base + '/model-credentials', snapshot.serverUrl,
-    needsModels && snapshot.mode === 'cloud' && !!tenant && !!workspace)
+    needsModels && readable && snapshot.mode === 'cloud' && !!tenant && !!workspace)
   const credentials = (models.page?.items ?? []).map(row => ({ id: row.id, name: row.model, runtimeId: '' }))
-  const filesOpen = section === 'files' && snapshot.mode === 'cloud' && !!tenant && !!workspace
+  const filesOpen = storage && section === 'files' && snapshot.mode === 'cloud' && !!tenant && !!workspace
   const activeUpload = useRef('')
   activeUpload.current = filesOpen ? uploadContext : ''
   const uploadGeneration = useRef(0)
@@ -338,7 +356,7 @@ export function CloudPanel({
   }
   const refresh = async (current: () => boolean, includeBinding = true) => {
     const [runtimes, sessions, desktops] = await Promise.all([
-      request(base + '/runtimes'), readSessionPage(base, request), request(base + '/desktops'),
+      request(base + '/runtimes'), readSessionPage(base, request), desktopAvailable ? request(base + '/desktops') : [],
     ])
     const [presetValue, info] = await Promise.all([request(base + '/model-templates').catch(() => null), request('/server-info')])
     if (!current()) return
@@ -347,31 +365,31 @@ export function CloudPanel({
     const supportsBots = record(record(info).capabilities ?? null).workspaceBots === true
     setSupportsBots(supportsBots)
     if (supportsBots) await refreshBots(current)
-    if (session && includeBinding && current()) await loadBinding(session, current)
+    if (writable && session && includeBinding && current()) await loadBinding(session, current)
   }
   const refreshBots = async (current: () => boolean) => {
     const result = await readWorkspaceBots(base, request, current)
     if (!current()) return
-    setBots(result.map(item => ({ id: item.id, name: `${item.name} · ${t('bindingRevision')} ${item.latestRevision}`, runtimeId: '', revision: item.latestRevision })))
+    setBots(result.map(item => ({ id: item.id, displayName: item.name, name: `${item.name} · ${t('bindingRevision')} ${item.latestRevision}`, runtimeId: '', revision: item.latestRevision })))
   }
   useEffect(() => {
-    if (section !== 'desktop' || snapshot.mode !== 'cloud' || !tenant || !workspace) return
+    if (section !== 'desktop' || !desktopAvailable || snapshot.mode !== 'cloud' || !tenant || !workspace) return
     let live = true
     const ticket = generation.current
     void Promise.all([request(base + '/runtimes'), request(base + '/desktops')]).then(([r, d]) => {
       if (live && ticket === generation.current) { setRuntimes(rows(r)); setDesktops(rows(d)) }
     }).catch(() => { if (live && ticket === generation.current) setFailed(true) })
     return () => { live = false }
-  }, [section, objectScope, call])
+  }, [section, objectScope, call, desktopAvailable])
   useEffect(() => {
-    if (!needsModels || snapshot.mode !== 'cloud' || !tenant || !workspace) return
+    if (!needsModels || !readable || snapshot.mode !== 'cloud' || !tenant || !workspace) return
     let live = true
     const ticket = generation.current
     const valid = () => live && generation.current === ticket && exportCurrent()
     // Read on entry without making an unrelated credential read or explicit write wait.
     void refresh(valid, false).catch(() => { if (valid()) setFailed(true) })
     return () => { live = false }
-  }, [needsModels, botSetupVersion, botCreateVersion, snapshot.epoch, snapshot.serverUrl, snapshot.mode, tenant, workspace])
+  }, [needsModels, readable, desktopAvailable, botSetupVersion, snapshot.epoch, snapshot.serverUrl, snapshot.mode, tenant, workspace])
   const beginRead = (expectedPath: string) => {
     const sequence = ++readSequence.current
     setFileRead(undefined)
@@ -679,76 +697,82 @@ export function CloudPanel({
   const selectedRuntime = runtimes.find(item => item.id === runtime)
   const sessionNeedsRuntime = selectedRuntime?.state !== 'ready'
   const sessionNeedsCredential = !credentials.some(row => row.id === credential)
-  const sessionNeedsDesktop = !!desktop && !desktops.some(item => item.id === desktop && item.runtimeId === runtime)
+  const sessionNeedsDesktop = desktopAvailable && !!desktop && !desktops.some(item => item.id === desktop && item.runtimeId === runtime)
   const sandboxNotice = sandboxIssue === undefined ? null : <p className={`${css.notice} ${css.error}`} role="alert">{t(sandboxIssue)}</p>
+  const connected = snapshot.mode === 'cloud'
+  const showConnection = !connected || section === 'settings'
+  const selectedConversation = session || (sessionPage?.items.length === 1 ? sessionPage.items[0]?.id ?? '' : '')
+  const pinnedBot = sessionPage?.items.find(item => item.id === selectedConversation)?.bot
+  const pinnedName = pinnedBot && bots.find(item => item.id === pinnedBot.id)?.displayName
   return <div className={css.panel} data-cloud-panel>
-    <header className={css.header}><h2>{t('title')}</h2><span>{t(snapshot.mode)}</span></header>
-    <div className={css.body}>
-      <p className={css.notice}>{t('policy')}</p>
-      <details className={css.connection} open={snapshot.mode !== 'cloud'}>
-        <summary>{t('connection')}</summary>
-        <div className={css.group}>
-          <label className={css.field}>{t('server')}<input value={server} disabled={snapshot.mode === 'cloud' || snapshot.mode === 'authenticating'} onChange={(event) => { setServer(event.target.value) }} /></label>
-          <Button variant="primary" disabled={snapshot.mode === 'cloud' || snapshot.mode === 'authenticating' || busy} onClick={task(async () => { await login(server) })}>{t('connect')}</Button>
-        </div>
-      </details>
-      {locked && <Button variant="outline" disabled={busy} onClick={task(async () => { await logout() })}>{t('logout')}</Button>}
-      {snapshot.authorizationUrl !== null && <a href={snapshot.authorizationUrl} target="_blank" rel="noopener noreferrer">{t('authorize')}</a>}
-      <p role="status" className={`${css.notice} ${failed || snapshot.error !== null ? css.error : ''}`}>
+    <header className={css.header}>
+      <div className={css.heading}><span className={css.brand} aria-hidden="true"><IconGlobeOutlineRegular size={21} /></span><h2>{t('chatResources')}</h2></div>
+      <span className={css.mode} data-connected={connected}>{t(snapshot.mode)}</span>
+    </header>
+    <div className={css.body}><div className={css.canvas}>
+      {(failed || snapshot.error !== null || busy || !connected) && <p role="status" className={`${css.notice} ${failed || snapshot.error !== null ? css.error : ''}`}>
         {snapshot.error === 'CLOUD_PROTOCOL_UNSUPPORTED' ? t('protocolUnsupported') : snapshot.error === 'SESSION_EXPIRED' ? t('sessionExpired') : failed ? t('failure') : snapshot.mode === 'cloud-suspended' ? t('localBlocked') : busy ? t('waiting') : t(snapshot.mode)}
-      </p>
-      {(snapshot.mode === 'cloud' || snapshot.mode === 'cloud-suspended') && <LocalArchive key={`${snapshot.serverUrl}:${snapshot.epoch}:${tenant}:${workspace}`} t={t} epoch={snapshot.epoch} read={readLocal}
-        {...(workspace !== '' && usable && exportLocal !== undefined ? { previewBot, exportBot } : {})}
-        cloudAvailable={snapshot.mode === 'cloud'} openCloud={() => { actions.section('agent') }} />}
+      </p>}
       {snapshot.mode === 'cloud' && <>
-        <section className={css.context}>
-          <h3>{t('workspace')}</h3>
-          <div className={css.group}>{button(t('refreshTenants'), async (current) => { const data = await request('/me/tenants'); if (current()) setTenants(rows(data)) })}
+        <section className={css.context} aria-label={t('workspace')}>
+          <div className={css.scopeField}>
             {select(t('tenant'), tenant, setTenant, tenants)}
-            <CloudWorkspacePicker key={JSON.stringify([snapshot.serverUrl, snapshot.epoch, tenant])} t={t} tenant={tenant}
-              epoch={snapshot.epoch} value={workspace} select={setWorkspace} call={call} disabled={!usable} /></div>
+            <Button size="sm" variant="ghost" aria-label={t('refreshTenants')} title={t('refreshTenants')} disabled={!usable}
+              onClick={task(async (current) => { const ticket = ++tenantRead.current; const data = await request('/me/tenants'); if (current() && ticket === tenantRead.current) setTenants(rows(data)) })}><IconRefreshOutlineRegular size={15} /></Button>
+          </div>
+          <CloudWorkspacePicker key={JSON.stringify([snapshot.serverUrl, snapshot.epoch, tenant])} t={t} tenant={tenant}
+            epoch={snapshot.epoch} value={workspace} select={setWorkspace} call={call} disabled={!usable} autoLoad={granted} />
         </section>
-        <nav className={css.tabs} aria-label={t('sections')}>{(['overview', 'agent', 'files', 'desktop', 'tasks', 'settings'] as const).map(item =>
-          <button key={item} type="button" aria-current={section === item ? 'page' : undefined} onClick={() => { actions.section(item) }}>{t(item)}</button>,
-        )}</nav>
+        <div className={css.navigation}>
+          <nav className={css.tabs} aria-label={t('sections')}>{(['agent', 'overview', 'files', 'desktop', 'tasks', 'settings'] as const).filter(item => desktopAvailable || item !== 'desktop').map(item =>
+            <button key={item} type="button" aria-current={section === item ? 'page' : undefined} onClick={() => { actions.section(item) }}>{t(item)}</button>,
+          )}</nav>
+          {!!workspace && readable && <Button size="sm" variant="ghost" aria-label={t('refreshResources')} title={t('refreshResources')} disabled={!usable}
+            onClick={task(async (current) => {
+              setSandboxIssue(undefined)
+              actions.refreshBots()
+              models.refresh()
+              await refresh(current)
+            })}><IconRefreshOutlineRegular size={16} /></Button>}
+        </div>
+      </>}
+      {showConnection && <>
+        <details className={css.connection} open={snapshot.mode !== 'cloud'}>
+          <summary>{t('connection')}</summary>
+          <div className={css.group}>
+            <label className={css.field}>{t('server')}<input value={server} disabled={snapshot.mode === 'cloud' || snapshot.mode === 'authenticating'} onChange={(event) => { setAddress({ epoch: snapshot.epoch, value: event.target.value }) }} /></label>
+            <Button variant="primary" disabled={!server.trim() || snapshot.mode === 'cloud' || snapshot.mode === 'authenticating' || busy} onClick={task(async () => { await login(server) })}>{t('connect')}</Button>
+          </div>
+          {locked && <Button variant="outline" disabled={busy} onClick={task(async () => { await logout() })}>{t('logout')}</Button>}
+          {snapshot.authorizationUrl !== null && <a href={snapshot.authorizationUrl} target="_blank" rel="noopener noreferrer">{t('authorize')}</a>}
+          <p className={css.notice}>{t('policy')}</p>
+        </details>
+        {(snapshot.mode === 'cloud' || snapshot.mode === 'cloud-suspended') && <LocalArchive key={`${snapshot.serverUrl}:${snapshot.epoch}:${tenant}:${workspace}`} t={t} epoch={snapshot.epoch} read={readLocal}
+          {...(workspace !== '' && usable && manageContent && exportLocal !== undefined && !snapshot.unavailable?.includes('localBotExport') ? { previewBot, exportBot } : {})}
+          cloudAvailable={snapshot.mode === 'cloud'} openCloud={() => { actions.section('agent') }} />}
+      </>}
+      {connected && <>
         {renderSection('settings', t('compatibility'), <>
           <p className={css.notice}>{t('compatibilityHint')}</p>
           {button(t('checkCompatibility'), async (current) => { const data = await request('/server-info'); if (current()) setResult(data) })}
         </>)}
-        {renderSection('settings', t('organization'), <div className={css.group}>{field(t('name'), name, setName)}{field(t('slug'), slug, setSlug)}
-          {button(t('createTenant'), async (current) => { const data = await request('/tenants', 'POST', { name, slug }, randomUUID()); if (current()) setResult(data) }, !!name && !!slug)}
+        {(!granted || tenants.some(row => row.id === tenant && (row.role === 'owner' || row.role === 'admin'))) && renderSection('settings', t('organization'), <div className={css.group}>{field(t('name'), name, setName)}{field(t('slug'), slug, setSlug)}
+          {!snapshot.unavailable?.includes('tenantCreation') && button(t('createTenant'), async (current) => { const data = await request('/tenants', 'POST', { name, slug }, randomUUID()); if (current()) setResult(data) }, !!name && !!slug)}
           {button(t('createWorkspace'), async (current) => { const data = await request(`/tenants/${tenant}/workspaces`, 'POST', { name, slug }, randomUUID()); if (current()) setResult(data) }, !!tenant && !!name && !!slug)}
         </div>)}
         {!workspace && <p className={css.notice}>{t('chooseWorkspace')}</p>}
-        {!!workspace && <>
-          {!!session && <section className={css.section} aria-label={t('binding')}>
-            <h3>{t('binding')}</h3>
-            {binding === null ? <p className={css.notice}>{t('bindingUnknown')}</p> : <>
-              <p className={css.notice}>{t(binding.state === 'active' ? 'bindingActive' : 'bindingDisabled')} · {t('bindingRevision')} {binding.bindingRevision}</p>
-              <dl className={css.binding}>
-                <dt>{t('session')}</dt><dd>{binding.cloudSessionId}</dd>
-                <dt>{t('runtime')}</dt><dd>{binding.runtimeId}</dd>
-                <dt>{t('credential')}</dt><dd>{binding.credentialRef}</dd>
-                <dt>{t('desktop')}</dt><dd>{binding.desktopId ?? t('noDesktop')}</dd>
-              </dl>
-              <p className={css.notice}>{t(runtime === binding.runtimeId ? 'sessionResource' : 'browsingResource')}</p>
-              <p className={css.notice}>{t('bindingFixed')}</p>
-            </>}
-            <div className={css.group}>
-              {button(t('refreshBinding'), current => loadBinding(session, current))}
-              {binding !== null && button(t(binding.state === 'active' ? 'disableBinding' : 'enableBinding'), async (current) => {
-                await request(`${base}/sessions/${session}/binding`, 'PATCH', { expectedRevision: binding.bindingRevision, state: binding.state === 'active' ? 'disabled' : 'active' })
-                if (current()) await loadBinding(session, current)
-              })}
-              {binding !== null && button(t('browseSession'), () => { setRuntime(binding.runtimeId); setCredential(binding.credentialRef); setDesktop(binding.desktopId ?? ''); return Promise.resolve() })}
-            </div>
-          </section>}
+        {!!workspace && granted && !readable && <p role={access === 'failed' ? 'alert' : 'status'}>
+          {t(access === 'pending' ? 'waiting' : access === 'failed' ? 'accessReadFailed' : 'noContentAccess')}
+          {access !== 'pending' && button(t('retry'), async () => { actions.refreshBots() })}
+        </p>}
+        {!!workspace && readable && <>
+          {granted && access === 'read' && <p role="status">{t('workspaceReadOnly')}</p>}
           {renderSection('tasks', t('history'), runtime ? <CloudTaskHistory key={fileScope} t={t} runtime={runtime} base={base} epoch={snapshot.epoch} call={call} /> : <p>{t('runtime')}</p>)}
-          <div className={css.group}>{button(t('refreshResources'), async (current) => { setSandboxIssue(undefined); models.refresh(); await refresh(current); if (current()) actions.refreshBots() })}{section !== 'overview' && section !== 'agent' && select(t('runtime'), runtime, setRuntime, runtimes)}</div>
-          {renderSection('overview', t('runtime'), <>
+          {section !== 'overview' && section !== 'agent' && select(t('runtime'), runtime, setRuntime, runtimes)}
+          {writable && renderSection('overview', t('runtime'), <>
             <div className={css.group}>
               {select(t('runtime'), runtime, setRuntime, runtimes)}
-              {button(t('addSandbox'), addSandbox)}
+              {!snapshot.unavailable?.includes('additionalSandboxes') && button(t('addSandbox'), addSandbox)}
               {button(t('allocate'), allocateRuntime)}
               {button(t('start'), startRuntime, !!runtime)}
               {button(t('stop'), async (current) => { await changeRuntimeState('stop', current) }, !!runtime)}
@@ -756,7 +780,7 @@ export function CloudPanel({
             </div>
             {sandboxNotice}
           </>)}
-          {renderSection('settings', t('credential'), <>
+          {manageContent && renderSection('settings', t('credential'), <>
             {templates.length > 0 && <div className={css.group}><label className={css.field}>{t('modelTemplate')}<select aria-label={t('modelTemplate')} value={template} onChange={(event) => { setTemplate(event.target.value) }} disabled={!usable}><option value="">{t('choose')}</option>{templates.map(item => <option key={item.id} value={item.id}>{item.provider} · {item.model}</option>)}</select></label>
               <Button variant="outline" disabled={!usable || !template} onClick={() => {
                 const selected = templates.find(item => item.id === template)
@@ -765,87 +789,96 @@ export function CloudPanel({
             <div className={css.group}>{field(t('endpoint'), endpoint, setEndpoint, 'url')}{field(t('model'), model, setModel)}{field(t('apiKey'), apiKey, setApiKey, 'password')}
               {button(t('saveCredential'), async (current) => { const secret = apiKey; setApiKey(''); const data = await request(base + '/model-credentials', 'POST', { endpoint, model, apiKey: secret }); if (current()) { setResult(data); models.refresh(); await refresh(current) } }, !!apiKey && !!model)}</div>
           </>)}
-          {renderSection('agent', t('session'), <>
-            {supportsBots && <section className={css.botRoster} aria-label={t('chatBotList')}>
-              <h4>{t('chatBotList')}</h4>
-              {bots.length === 0 ? <p className={css.notice}>{t('empty')}</p> : <ul>
-                {bots.map(item => <li key={item.id}>
-                  <button type="button" className={botId === item.id ? css.botSelected : undefined} onClick={() => { setBotId(item.id) }}>
-                    <span>{item.name}</span><small>v{item.revision}</small>
-                  </button>
-                </li>)}
-              </ul>}
-            </section>}
-            {!credentials.length && <p role={models.status === 'error' ? 'alert' : 'status'}>
-              {t(models.status === 'loading' ? 'waiting' : models.page ? 'noWorkspaceModels' : 'modelsReadFailed')}
-              {models.status === 'error' && !models.page && <Button variant="outline" onClick={models.refresh}>{t('retry')}</Button>}
-              {models.page && <Button variant="outline" onClick={() => actions.section('settings')}>{t('manageModels')}</Button>}
-            </p>}
-            <div className={css.group}>
-              {select(t('runtime'), runtime, (value) => { setSandboxIssue(undefined); setRuntime(value) }, runtimes)}
-              {runtimeList?.length === 0 && button(t('allocate'), allocateRuntime)}
-              {selectedRuntime?.state === 'stopped' && button(t('start'), startRuntime)}
+          {section === 'agent' && <section className={`${css.section} ${css.continueCard}`}>
+            <div className={css.row}><h3>{t('continueSession')}</h3>
+              {pinnedBot && pinnedName && <span className={css.pinnedBot}>{pinnedName} · v{pinnedBot.revision}</span>}
             </div>
-            {sandboxNotice}
-            {sessionNeedsRuntime && runtimeList && <p className={css.notice} role="status">{t(runtimes.length === 0 ? 'sessionAllocateSandbox'
-              : selectedRuntime?.state === 'stopped' ? 'sessionStartSandbox' : 'sessionSelectSandbox')}</p>}
-            <div className={css.group}>{select(t('credential'), credential, setCredential, credentials)}
-              {models.page?.nextCursor && <Button variant="outline" disabled={!usable || models.status === 'loadingMore'} onClick={() => { void models.more() }}>{t('moreModels')}</Button>}
-              {models.page && models.status === 'error' && <p role="alert">{t('modelPageFailed')}</p>}
-              {models.page?.truncated && <p>{t('legacyModels')}</p>}
-              {select(t('sessionDesktop'), desktop, setDesktop, desktops.filter(item => item.runtimeId === runtime))}
-              {supportsBots && select(t('chatBotOptional'), botId, setBotId, bots)}
-              {select(t('session'), session, (value) => { actions.filterBot('', value); setBinding(null) },
+            <div className={css.resumeRow}>
+              {select(t('session'), selectedConversation, (value) => { actions.filterBot('', value); setBinding(null) },
                 (sessionPage?.items ?? []).map(row => ({ id: row.id, name: row.title || row.id, runtimeId: '' })))}
               {sessionPage?.nextCursor && button(t('moreSessions'), async (current) => {
                 const next = await readSessionPage(base, request, '', sessionPage)
                 if (current()) setSessionPage(next)
               })}
               {sessionPage?.truncated && <p>{t('legacySessions')}</p>}
-              {button(t('createSession'), async (current) => {
-                const data = await request(base + '/sessions', 'POST', {
-                  runtimeId: runtime, credentialId: credential, ...(desktop ? { desktopId: desktop } : {}),
-                  ...(bot ? { bot: { id: bot.id, revision: bot.revision } } : {}), title: name || t('session'),
-                }, randomUUID())
-                if (current()) {
-                  const id = text(record(data).id)
-                  actions.filterBot(bot?.id ?? '', id); setBinding(null); setResult(data)
-                  await refresh(current, false)
-                  if (current()) await loadBinding(id, current)
-                }
-              }, !sessionNeedsRuntime && !sessionNeedsCredential && (!botId || bot !== undefined) && !sessionNeedsDesktop)}
-              <Button variant="outline" disabled={!usable || !session} onClick={openChat}>{t('openCloudConversation')}</Button>
+              <Button variant="primary" disabled={!usable || !selectedConversation} onClick={() => {
+                if (selectedConversation !== session) actions.filterBot('', selectedConversation)
+                openChat()
+              }}>{t('openCloudConversation')}</Button>
             </div>
-            {!sessionNeedsRuntime && credentials.length > 0 && sessionNeedsCredential && <p className={css.notice} role="status">{t('sessionSelectCredential')}</p>}
-            {!sessionNeedsRuntime && sessionNeedsDesktop && <p className={css.notice} role="status">{t('sessionSelectMatchingDesktop')}</p>}
-            {supportsBots && <details key={botCreateVersion} className={css.botEditor} open={botCreateVersion > 0}>
-              <summary>{t('chatBotCreate')}</summary>
-              <p className={css.notice}>{t('chatBotCreateHint')}</p>
+            {sessionPage?.items.length === 0 && !session && <p className={css.notice}>{t('noConversationsYet')}</p>}
+          </section>}
+          {section === 'agent' && writable && <details className={css.disclosure}
+            key={JSON.stringify([objectScope, botSetupVersion])} open={botSetupVersion > 0 || sessionPage?.items.length === 0}>
+            <summary>{t('newConversationSetup')}</summary>
+            <div className={css.detailBody}>
+              {!credentials.length && <p role={models.status === 'error' ? 'alert' : 'status'}>
+                {t(models.status === 'loading' ? 'waiting' : models.page ? 'noWorkspaceModels' : 'modelsReadFailed')}
+                {models.status === 'error' && !models.page && <Button variant="outline" onClick={models.refresh}>{t('retry')}</Button>}
+                {models.page && manageContent && <Button variant="outline" onClick={() => actions.section('settings')}>{t('manageModels')}</Button>}
+              </p>}
               <div className={css.group}>
-                {field(t('chatBotName'), botName, setBotName)}
-                {field(t('chatBotRole'), botRole, setBotRole)}
+                {select(t('runtime'), runtime, (value) => { setSandboxIssue(undefined); setRuntime(value) }, runtimes)}
+                {writable && runtimeList?.length === 0 && button(t('allocate'), allocateRuntime)}
+                {writable && selectedRuntime?.state === 'stopped' && button(t('start'), startRuntime)}
               </div>
-              <label className={css.field}>{t('chatBotInstructions')}<textarea value={botInstructions} maxLength={16000} onChange={(event) => { setBotInstructions(event.target.value) }} disabled={!usable} /></label>
-              {button(t('chatBotCreate'), async (current) => {
-                const created = record(await request(`${base}/bots`, 'POST', {
-                  definition: {
-                    schemaVersion: 1, name: botName.trim(), role: botRole.trim(), instructions: botInstructions, requiredCapabilities: [],
-                  },
-                  source: { kind: 'manual' },
-                }, randomUUID()))
-                if (current()) {
-                  setBotName(''); setBotRole(''); setBotInstructions('')
-                  const id = text(created.id)
-                  if (!z.uuid().safeParse(id).success) throw new Error('INVALID_BOT_RECEIPT')
-                  actions.createdBot(id, session, botFilter, botId)
-                  setResult({ ...created, created: true })
-                  await refreshBots(current)
-                }
-              }, !!botName.trim() && botInstructions.length <= 16000)}
-            </details>}
-          </>)}
-          {renderSection('overview', t('command'), <div className={css.group}>{field(t('command'), command, setCommand)}{button(t('execute'), current => queued(runtimePath + '/commands', { command, timeoutSeconds: 30 }, current), !!runtime && !!command)}</div>)}
-          {workspace && runtime && locked && <section className={section === 'files' ? css.section : undefined} hidden={section !== 'files'}>
+              {sandboxNotice}
+              {writable && sessionNeedsRuntime && runtimeList && <p className={css.notice} role="status">{t(runtimes.length === 0 ? 'sessionAllocateSandbox'
+                : selectedRuntime?.state === 'stopped' ? 'sessionStartSandbox' : 'sessionSelectSandbox')}</p>}
+              <div className={css.group}>{select(t('credential'), credential, setCredential, credentials)}
+                {models.page?.nextCursor && <Button variant="outline" disabled={!usable || models.status === 'loadingMore'} onClick={() => { void models.more() }}>{t('moreModels')}</Button>}
+                {models.page && models.status === 'error' && <p role="alert">{t('modelPageFailed')}</p>}
+                {models.page?.truncated && <p>{t('legacyModels')}</p>}
+                {desktopAvailable && select(t('sessionDesktop'), desktop, setDesktop, desktops.filter(item => item.runtimeId === runtime))}
+                {supportsBots && select(t('chatBotOptional'), botId, setBotId, bots)}
+                {button(t('createSession'), async (current) => {
+                  const data = await request(base + '/sessions', 'POST', {
+                    runtimeId: runtime, credentialId: credential, ...(desktopAvailable && desktop ? { desktopId: desktop } : {}),
+                    ...(bot ? { bot: { id: bot.id, revision: bot.revision } } : {}), title: name || t('session'),
+                  }, randomUUID())
+                  if (current()) {
+                    const id = text(record(data).id)
+                    actions.filterBot(bot?.id ?? '', id); setBinding(null); setResult(data)
+                    await refresh(current, false)
+                    if (current()) await loadBinding(id, current)
+                  }
+                }, writable && !sessionNeedsRuntime && !sessionNeedsCredential && (!botId || bot !== undefined) && !sessionNeedsDesktop)}
+              </div>
+              {!sessionNeedsRuntime && credentials.length > 0 && sessionNeedsCredential && <p className={css.notice} role="status">{t('sessionSelectCredential')}</p>}
+              {!sessionNeedsRuntime && sessionNeedsDesktop && <p className={css.notice} role="status">{t('sessionSelectMatchingDesktop')}</p>}
+            </div>
+          </details>}
+          {section === 'agent' && supportsBots && manageContent && <CloudBotCreator key={objectScope}
+            t={t} base={base} epoch={snapshot.epoch} call={call} onCreated={(id) => {
+              actions.createdBot(id, session, botFilter, botId)
+              setResult({ id, created: true })
+            }}>
+            {open => <div><Button variant="outline" disabled={!usable} onClick={open}>{t('chatBotCreate')}</Button></div>}
+          </CloudBotCreator>}
+          {writable && !!session && section === 'agent' && <details className={css.disclosure} onToggle={(event) => { if (event.currentTarget.open && !binding && usable) task(current => loadBinding(session, current))() }}>
+            <summary>{t('binding')}</summary><section aria-label={t('binding')} className={css.detailBody}>
+              {binding === null ? <p className={css.notice}>{t('bindingUnknown')}</p> : <>
+                <p className={css.notice}>{t(binding.state === 'active' ? 'bindingActive' : 'bindingDisabled')} · {t('bindingRevision')} {binding.bindingRevision}</p>
+                <dl className={css.binding}>
+                  <dt>{t('session')}</dt><dd>{binding.cloudSessionId}</dd>
+                  <dt>{t('runtime')}</dt><dd>{binding.runtimeId}</dd>
+                  <dt>{t('credential')}</dt><dd>{binding.credentialRef}</dd>
+                  <dt>{t('desktop')}</dt><dd>{binding.desktopId ?? t('noDesktop')}</dd>
+                </dl>
+                <p className={css.notice}>{t(runtime === binding.runtimeId ? 'sessionResource' : 'browsingResource')}</p>
+                <p className={css.notice}>{t('bindingFixed')}</p>
+              </>}
+              <div className={css.group}>
+                {button(t('refreshBinding'), current => loadBinding(session, current))}
+                {binding !== null && button(t(binding.state === 'active' ? 'disableBinding' : 'enableBinding'), async (current) => {
+                  await request(`${base}/sessions/${session}/binding`, 'PATCH', { expectedRevision: binding.bindingRevision, state: binding.state === 'active' ? 'disabled' : 'active' })
+                  if (current()) await loadBinding(session, current)
+                })}
+                {binding !== null && button(t('browseSession'), () => { setRuntime(binding.runtimeId); setCredential(binding.credentialRef); setDesktop(binding.desktopId ?? ''); return Promise.resolve() })}
+              </div>
+            </section></details>}
+          {writable && renderSection('overview', t('command'), <div className={css.group}>{field(t('command'), command, setCommand)}{button(t('execute'), current => queued(runtimePath + '/commands', { command, timeoutSeconds: 30 }, current), !!runtime && !!command)}</div>)}
+          {writable && workspace && runtime && locked && <section className={section === 'files' ? css.section : undefined} hidden={section !== 'files'}>
             <h3>{t('fileSandbox')}</h3>
             {section === 'files' && <AuthenticatedCloudFiles key={fileScope} runtime={runtime} runtimePath={runtimePath} epoch={snapshot.epoch} scope={fileIdentity}
               state={files ?? localFiles} enabled={usable} t={t} call={call} beginRead={beginRead} />}
@@ -856,10 +889,10 @@ export function CloudPanel({
               {button(t('write'), (current) => { const bytes = new TextEncoder().encode(content); if (bytes.length > 16384) throw new Error('FILE_TOO_LARGE'); return queued(runtimePath + '/files', { action: 'write', path, content: btoa(String.fromCharCode(...bytes)) }, current) }, !!runtime)}
             </details>
           </section>}
-          {section === 'files' && <CloudArtifacts key={fileScope} t={t} scope={base}
+          {storage && section === 'files' && <CloudArtifacts key={fileScope} t={t} scope={base}
             result={fileRead?.scope === fileScope ? fileRead.value : null}
             receipts={sharedArtifacts ?? localArtifacts.current} enabled={usable} call={request} />}
-          {renderSection('files', t('storage'), <>
+          {storage && renderSection('files', t('storage'), <>
             <p className={css.notice}>{t('uploadHint')}</p>
             <p className={css.notice}>{t('uploadResumable')}</p>
             <div className={css.group}>
@@ -892,7 +925,7 @@ export function CloudPanel({
             {filesOpen && <CloudObjectBrowser key={objectScope} t={t} base={base} enabled={usable} request={request} current={exportCurrent}
               revision={objectRevision} selectFolder={(id) => { setFolderSelection({ scope: objectScope, id }) }} />}
           </>)}
-          {renderSection('desktop', t('desktop'), <>
+          {desktopAvailable && renderSection('desktop', t('desktop'), <>
             <div className={css.group}>{select(t('desktop'), desktop, (value) => { const match = desktops.find(item => item.id === value); if (match) setRuntime(match.runtimeId); setDesktop(value) }, desktops.filter(item => !runtime || item.runtimeId === runtime))}
               {desktopButton(t('createDesktop'), async (current) => {
                 const data = await request(base + '/desktops', 'POST', { runtimeId: runtime })
@@ -970,7 +1003,7 @@ export function CloudPanel({
           {JSON.stringify({ path: activity.path, idempotencyKey: activity.key }, null, 2)}
         </pre>}
       </section>}
-      {operation !== undefined && <Button variant="outline" disabled={snapshot.mode !== 'cloud'} onClick={task(async (current) => {
+      {writable && operation !== undefined && <Button variant="outline" disabled={snapshot.mode !== 'cloud'} onClick={task(async (current) => {
         const ticket = desk.generation.current
         const data = await request(`${operation.path}/operations/${operation.id}/cancel`, 'POST')
         if (!current() || ((section === 'desktop' || operation.desktopKind) && ticket !== desk.generation.current)) return
@@ -978,7 +1011,7 @@ export function CloudPanel({
         setResult(data)
       })}>{t('cancel')}</Button>}
       {record(result).created === true && <p className={css.notice} role="status">{t('chatBotCreated')}</p>}
-      <pre className={css.output} aria-label={t('result')}>{result === null ? '' : JSON.stringify(result, null, 2)}</pre>
-    </div>
+      <pre className={css.output} aria-label={t('result')}>{!readable || result === null ? '' : JSON.stringify(result, null, 2)}</pre>
+    </div></div>
   </div>
 }

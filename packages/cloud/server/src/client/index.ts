@@ -19,7 +19,7 @@ import { CloudModels } from './CloudModels.tsx'
 import { CloudChatTurns, CloudRequestFailure } from './chat-turns.ts'
 import { CloudPanel, type CloudPanelInjected } from './CloudPanel.tsx'
 import { createCloudSource } from './source.ts'
-import { createCloudViewStore } from './view-store.ts'
+import { createCloudViewStore, watchWorkspaceAccess } from './view-store.ts'
 import { rememberWorkspace } from './workspace-default.ts'
 import { CloudArtifactReceipts } from './CloudArtifacts.tsx'
 import { CloudFileState } from './CloudFiles.tsx'
@@ -87,6 +87,7 @@ function registerUi(ctx: Context): void {
     return result.value
   }
   ctx.effect(() => rememberWorkspace(source.source, store, call), 'cloud: remember verified workspace')
+  ctx.effect(() => watchWorkspaceAccess(source.source, store, call), 'cloud: workspace permissions')
   const goToChat = () => { ctx.layout.selectPanel(null) }
   const injectPanel = (): CloudPanelInjected => ({
     artifacts, files, taskReceipts, openChat: goToChat,
@@ -156,7 +157,9 @@ function registerUi(ctx: Context): void {
   }, CloudBotSidebar))), 'cloud: DS Bot workspace roster')
   ctx.effect(() => ctx.slots.inject('settings.section', () => override(() => ctx.slots.register({
     name: 'settings.section', id: 'dsh-cloud-models', locale: 'dsh.cloud', order: 11, label: () => t('workspaceModels'),
-    inject: () => ({ hooks: { cloud: source.source, view: store }, call, manage: () => { store.actions.section('settings'); open() } }),
+    inject: () => ({ hooks: { cloud: source.source, view: store }, call, manage: () => {
+      store.actions.section(!source.source.getSnapshot().workspaceAccess || store.getSnapshot().access === 'admin' ? 'settings' : 'agent'); open()
+    } }),
   }, CloudModels))), 'cloud: workspace model settings')
   ctx.effect(() => ctx.slots.inject('main.conversation', () => override(() => ctx.slots.register({
     name: 'main.conversation', priority: -1, locale: 'dsh.cloud',

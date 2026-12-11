@@ -70,6 +70,55 @@ const draft = async (value: string) => {
 }
 
 describe('cloud main conversation', () => {
+  it('opens the sidebar Bot draft in place and reuses its request key when creation is retried', async () => {
+    const attempts: CloudRequest[] = []
+    const f = fixture((request) => {
+      if (request.method === 'POST' && request.path === base + '/bots') {
+        attempts.push(request)
+        if (attempts.length === 1) throw new Error('Response lost')
+        return { id }
+      }
+      if (request.path.endsWith('/bots?limit=100')) return []
+      return { id: sessionId }
+    })
+    render(<CloudBotSidebar {...f} wide openChat={vi.fn()} didNavigate={vi.fn()} toggleSidebar={vi.fn()}
+      renderDirectory={({ create }) => <button disabled={!create} onClick={create}>+</button>} />)
+    const trigger = () => screen.getByRole<HTMLButtonElement>('button', { name: '+' })
+    await waitFor(() => expect(trigger().disabled).toBe(false))
+    fireEvent.click(trigger())
+    const name = screen.getByRole<HTMLInputElement>('textbox', { name: zh.chatBotName })
+    expect(f.openResources).not.toHaveBeenCalled()
+    fireEvent.change(name, { target: { value: 'Writer' } })
+    const submitDraft = screen.getByRole('button', { name: zh.botDraftCreate })
+    fireEvent.click(submitDraft)
+    await screen.findByRole('alert')
+    expect(name.value).toBe('Writer')
+    fireEvent.click(submitDraft)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]?.idempotencyKey).toBe(attempts[0]?.idempotencyKey)
+    expect(f.viewSource.getSnapshot().composeBot).toBe(id)
+    expect(f.openResources).toHaveBeenCalledOnce()
+  })
+
+  it('opens only the Bot catalog for a Plat viewer and withdraws it on access loss', async () => {
+    const f = fixture((req) => {
+      if (req.path === base + '/bots?limit=100') return [{ id, name: 'Team helper', state: 'active', latestRevision: 1 }]
+      throw Error('unexpected read')
+    }, { ...snapshot, workspaceAccess: true })
+    f.mount()
+    render(<CloudBotSidebar {...f} wide openChat={vi.fn()} didNavigate={vi.fn()} toggleSidebar={vi.fn()} />)
+    expect(f.call).not.toHaveBeenCalled()
+    act(() => f.viewSource.actions.access('read'))
+    await screen.findByText(zh.workspaceReadOnly)
+    fireEvent.click(await screen.findByRole('button', { name: 'Team helper' }))
+    expect(f.openResources).toHaveBeenCalledOnce()
+    expect(f.call.mock.calls.map(([r]) => r.path)).toEqual([base + '/bots?limit=100'])
+    act(() => f.viewSource.actions.access('denied'))
+    expect(screen.queryByText('Team helper')).toBeNull()
+    expect(screen.queryByRole('textbox', { name: zh.prompt })).toBeNull()
+    expect(f.posts()).toEqual([])
+  })
   it('opens the pinned history and composer without submitting on a Host that lacks ComposerSurface', async () => {
     host.hasComposerSurface = false
     const f = fixture((request) => {
@@ -410,10 +459,10 @@ describe('cloud main conversation', () => {
     expect(screen.queryByText('Previous reply')).toBeNull()
   })
 
-  it('preserves the draft on a definitive revision conflict', async () => {
+  it.each(['BINDING_VERSION_CONFLICT', 'CREDENTIAL_DISABLED', 'WORKSPACE_WRITE_REQUIRED', 'SERVICE_NOT_ENABLED'])('preserves the draft on a definitive %s rejection', async (code) => {
     const f = fixture((request) => {
       if (request.path.endsWith('/binding')) return binding(sessionId)
-      if (request.path.endsWith('/prompts')) throw new CloudRequestFailure('BINDING_VERSION_CONFLICT')
+      if (request.path.endsWith('/prompts')) throw new CloudRequestFailure(code)
       return { items: [], nextAfter: '0' }
     })
     f.mount()

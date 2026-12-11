@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CloudRequest, CloudValue } from '../types.ts'
 import css from './CloudPanel.module.css'
@@ -12,7 +12,8 @@ const workspacePage = z.object({
 type Page = z.infer<typeof workspacePage>
 
 /** One tenant's workspace selector. Its owner remounts it when the cloud identity changes. */
-export function CloudWorkspacePicker({ t, tenant, epoch, value, select, call, disabled }: PropsLocale<'dsh.cloud'> & {
+export function CloudWorkspacePicker({ t, tenant, epoch, value, select, call, disabled, autoLoad }: PropsLocale<'dsh.cloud'> & {
+  autoLoad: boolean
   tenant: string
   epoch: number
   value: string
@@ -22,7 +23,7 @@ export function CloudWorkspacePicker({ t, tenant, epoch, value, select, call, di
 }) {
   const [page, setPage] = useState<Page>(), [loading, setLoading] = useState(false), [failed, setFailed] = useState(false)
   const pending = useRef(false), ticket = useRef(0), seen = useRef(new Set<string>())
-  useEffect(() => () => { ticket.current++ }, [])
+  useEffect(() => () => { ticket.current++; pending.current = false }, [])
   const read = async (cursor?: string) => {
     if (disabled || !tenant || pending.current) return
     const id = ++ticket.current
@@ -40,13 +41,19 @@ export function CloudWorkspacePicker({ t, tenant, epoch, value, select, call, di
     } catch { if (ticket.current === id) setFailed(true) }
     finally { if (ticket.current === id) { pending.current = false; setLoading(false) } }
   }
+  useEffect(() => {
+    if (autoLoad && !disabled && !page && !failed) void read()
+  }, [autoLoad, disabled, tenant, page, failed])
   return <>
-    <Button variant="outline" disabled={disabled || !tenant || loading} onClick={() => { void read() }}>{t('refreshWorkspaces')}</Button>
-    <label className={css.field}>{t('workspace')}<select aria-label={t('workspace')} value={value} disabled={disabled || !tenant} onChange={e => select(e.target.value)}>
-      <option value="">{t('choose')}</option>
-      {value && !page?.items.some(row => row.id === value) && <option value={value}>{value}</option>}
-      {page?.items.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
-    </select></label>
+    <div className={css.scopeField}>
+      <label className={css.field}>{t('workspace')}<select aria-label={t('workspace')} value={value} disabled={disabled || !tenant} onChange={e => select(e.target.value)}>
+        <option value="">{t('choose')}</option>
+        {value && !page?.items.some(row => row.id === value) && <option value={value}>{value}</option>}
+        {page?.items.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+      </select></label>
+      <Button size="sm" variant="ghost" aria-label={t('refreshWorkspaces')} title={t('refreshWorkspaces')}
+        disabled={disabled || !tenant || loading} onClick={() => { void read() }}><IconRefreshOutlineRegular size={15} /></Button>
+    </div>
     {page?.nextCursor && <Button
       variant="outline" disabled={disabled || loading}
       onClick={() => { const cursor = page.nextCursor; if (cursor) void read(cursor) }}>

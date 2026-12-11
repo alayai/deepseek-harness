@@ -14,6 +14,10 @@ export interface CloudSnapshot {
   readonly serverUrl: string
   readonly authorizationUrl: string | null
   readonly error: string | null
+  /** The server reports current membership through the workspace access endpoint. */
+  readonly workspaceAccess?: boolean
+  /** Optional actions explicitly disabled by this server's capability report. */
+  readonly unavailable?: readonly ('storage' | 'privateDesktop' | 'additionalSandboxes' | 'localBotExport' | 'tenantCreation')[]
 }
 
 /** Cloud API values are JSON, including field-level encoded binary results. */

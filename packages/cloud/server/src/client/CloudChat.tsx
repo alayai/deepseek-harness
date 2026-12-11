@@ -8,7 +8,7 @@ import {
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CloudSource } from './source.ts'
 import type { CloudPanelInjected } from './CloudPanel.tsx'
-import type { CloudViewStore } from './view-store.ts'
+import { canUseSessions, type CloudViewStore } from './view-store.ts'
 import type { CloudSessionReplay } from './session-replay.ts'
 import { CloudSessionTimeline } from './CloudSessionTimeline.tsx'
 import { CloudBotRevision } from './CloudBotRevision.tsx'
@@ -51,8 +51,9 @@ export function CloudChat({
   t, useCloud, useView, cloudSource, viewSource, replay, turns, call, openResources, openFiles, renderSlot,
 }: CloudChatProps) {
   const snapshot = useCloud(value => value)
-  const { tenant, workspace, session, botFilter, botListVersion } = useView(value => value)
-  const active = snapshot.mode === 'cloud'
+  const { tenant, workspace, session, botFilter, botListVersion, access } = useView(value => value)
+  const blocked = snapshot.mode === 'cloud' && !!workspace && !canUseSessions(snapshot.workspaceAccess, access)
+  const active = snapshot.mode === 'cloud' && !blocked
   const base = `/tenants/${tenant}/workspaces/${workspace}`
   const authorityKey = JSON.stringify([snapshot.serverUrl, snapshot.epoch, tenant, workspace])
   const directoryKey = JSON.stringify([authorityKey, botFilter])
@@ -67,11 +68,12 @@ export function CloudChat({
   const current = (sessionId?: string) => {
     const host = cloudSource.getSnapshot(), view = viewSource.getSnapshot()
     return host.mode === 'cloud' && host.serverUrl === snapshot.serverUrl && host.epoch === snapshot.epoch
-      && view.tenant === tenant && view.workspace === workspace && (sessionId === undefined || view.session === sessionId)
+      && canUseSessions(host.workspaceAccess, view.access) && view.tenant === tenant && view.workspace === workspace
+      && (sessionId === undefined || view.session === sessionId)
   }
 
   useEffect(() => {
-    if (!active || !tenant || !workspace) return
+    if (!active || !tenant || !workspace) { setDirectory(undefined); return }
     let live = true
     const valid = () => live && current(session) && viewSource.getSnapshot().botFilter === botFilter
     setPaging(undefined)
@@ -98,7 +100,7 @@ export function CloudChat({
     return () => { live = false; sequence.current++ }
   }, [active, version, session])
 
-  const data = directory?.key === authorityKey ? directory.data : undefined
+  const data = active && directory?.key === authorityKey ? directory.data : undefined
   const sessions = data?.page.items ?? []
   const selected = sessions.find(item => item.id === session) ?? (data?.extra?.id === session ? data.extra : undefined)
   const filteredSessions = (selected && !sessions.includes(selected) ? [...sessions, selected] : sessions)
@@ -161,15 +163,17 @@ export function CloudChat({
   return <section className={css.chat} data-cloud-conversation aria-label={t('session')}>
     {renderSlot?.('dsh.cloud.bot.header', { bot: speaker, title: selected?.title || data?.workspaceName || t('session'),
       controls, resourcesLabel: t('chatResources'), openResources }, { fallback: header }) ?? header}
-    {active && tenant && workspace && failed === authorityKey && !data
-      ? <ChatEmpty title={t('chatReadFailed')} action={t('retry')} onAction={reload} alert />
-      : needsResources
-        ? <ChatEmpty
-          title={t(!active ? snapshot.mode === 'local' ? 'checkingMode' : snapshot.mode : 'chatChooseConversation')}
-          description={t(!active ? 'localBlocked' : !workspace ? 'chooseWorkspace' : 'chatSelectSession')}
-          action={t(!active ? 'connection' : 'chatResources')} onAction={openResources}
-        />
-        : !data && <div className={css.loading} role="status"><span aria-hidden="true" className={css.spinner} />{t('chatLoading')}</div>}
+    {blocked ? <ChatEmpty title={t(access === 'pending' ? 'waiting' : access === 'failed' ? 'accessReadFailed'
+      : access === 'read' ? 'workspaceReadOnly' : 'noContentAccess')} action={t('chatResources')} onAction={openResources} />
+      : active && tenant && workspace && failed === authorityKey && !data
+        ? <ChatEmpty title={t('chatReadFailed')} action={t('retry')} onAction={reload} alert />
+        : needsResources
+          ? <ChatEmpty
+            title={t(!active ? snapshot.mode === 'local' ? 'checkingMode' : snapshot.mode : 'chatChooseConversation')}
+            description={t(!active ? 'localBlocked' : !workspace ? 'chooseWorkspace' : 'chatSelectSession')}
+            action={t(!active ? 'connection' : 'chatResources')} onAction={openResources}
+          />
+          : !data && <div className={css.loading} role="status"><span aria-hidden="true" className={css.spinner} />{t('chatLoading')}</div>}
     {active && data && failed === authorityKey && <div className={css.directoryFailure} role="alert">
       {t('chatReadFailed')} <Button size="sm" onClick={reload}>{t('retry')}</Button>
     </div>}
