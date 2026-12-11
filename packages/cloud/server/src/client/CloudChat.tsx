@@ -356,7 +356,7 @@ function Conversation({
     : unconfirmed ? t(attempt.receiptMissing ? 'chatReceiptMissing' : 'chatUnconfirmed')
       : readFailed || actionFailed || (rejected && attempt.error === 'BINDING_READ_FAILED') ? t('chatReadFailed')
         : binding?.state === 'disabled' ? t('chatPausedBinding')
-          : rejected ? t('chatRejected')
+          : rejected ? t(attempt.error === 'AGENT_UNAVAILABLE' || attempt.error === 'WORKER_UNAVAILABLE' ? 'chatWorkerUnavailable' : 'chatRejected')
             : state === 'failed' && !replayShowsFailure ? t('chatTurnError')
               : state === 'cancelled' ? t('chatCancelled') : state === 'timed_out' ? t('chatTimedOut') : ''
   return <>

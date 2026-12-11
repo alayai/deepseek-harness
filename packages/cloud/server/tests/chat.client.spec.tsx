@@ -459,7 +459,7 @@ describe('cloud main conversation', () => {
     expect(screen.queryByText('Previous reply')).toBeNull()
   })
 
-  it.each(['BINDING_VERSION_CONFLICT', 'CREDENTIAL_DISABLED', 'WORKSPACE_WRITE_REQUIRED', 'SERVICE_NOT_ENABLED'])('preserves the draft on a definitive %s rejection', async (code) => {
+  it.each(['BINDING_VERSION_CONFLICT', 'CREDENTIAL_DISABLED', 'WORKSPACE_WRITE_REQUIRED', 'SERVICE_NOT_ENABLED', 'AGENT_UNAVAILABLE', 'WORKER_UNAVAILABLE'])('preserves the draft on a definitive %s rejection', async (code) => {
     const f = fixture((request) => {
       if (request.path.endsWith('/binding')) return binding(sessionId)
       if (request.path.endsWith('/prompts')) throw new CloudRequestFailure(code)
@@ -468,7 +468,7 @@ describe('cloud main conversation', () => {
     f.mount()
     await draft('keep this text')
     fireEvent.click(submit())
-    await screen.findByText(zh.chatRejected)
+    await screen.findByText(code === 'AGENT_UNAVAILABLE' || code === 'WORKER_UNAVAILABLE' ? zh.chatWorkerUnavailable : zh.chatRejected)
     expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: zh.prompt }).value).toBe('keep this text')
     expect(screen.queryByRole('button', { name: zh.chatRecover })).toBeNull()
   })

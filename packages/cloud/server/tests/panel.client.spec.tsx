@@ -14,7 +14,7 @@ import { createCloudViewStore } from '../src/client/view-store.ts'
 import { createCloudActivities } from '../src/client/activity.ts'
 import { CloudRequestFailure } from '../src/client/chat-turns.ts'
 
-afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); vi.useRealTimers(); localStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 const useResource = (() => ({
   status: 'none' as const, value: undefined, failure: undefined, reload: () => {},
 })) as GlobalStandardProps['useResource']
@@ -40,6 +40,108 @@ function props(mode: CloudSnapshot['mode'] = 'local', epoch = 8): CloudPanelProp
 }
 
 describe('cloud workspace UI', () => {
+  const taskRuntime = '10000000-0000-4000-8000-000000000020'
+  const history = '/tenants/t/workspaces/w/runtimes/' + taskRuntime + '/operations'
+  const queuedTask = {
+    id: '10000000-0000-4000-8000-000000000021', runtimeId: taskRuntime, kind: 'agent', state: 'queued',
+    createdAt: '2026-12-11T09:00:00Z', observedAt: '2026-12-11T09:00:57Z',
+    startedAt: null, finishedAt: null, cancelRequested: false, errorCode: null,
+  }
+  function taskPanel(access: 'editor' | 'read') {
+    const f = props('cloud')
+    f.useCloud = select => select({ mode: 'cloud', epoch: 8, serverUrl: 'http://localhost:17800',
+      authorizationUrl: null, error: null, workspaceAccess: true })
+    f.viewActions.tenant('t'); f.viewActions.workspace('w'); f.viewActions.access(access)
+    f.viewActions.section('tasks')
+    return f
+  }
+
+  it('tracks the Bot queue on the server clock, freezes its wait on claim and awaits cancellation confirmation', async () => {
+    vi.useFakeTimers()
+    const f = taskPanel('editor')
+    f.viewActions.resource('runtime', taskRuntime)
+    const running = { ...queuedTask, state: 'running', startedAt: '2026-12-11T09:01:04Z' }
+    let current: CloudValue = queuedTask
+    const receipt = Promise.withResolvers<CloudValue>()
+    const api = vi.mocked(f.call).mockImplementation(async (req) => {
+      if (req.method === 'POST') return receipt.promise
+      if (req.path === history + '?limit=20') return { items: [current], nextCursor: null }
+      return []
+    })
+    const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    await act(async () => { render(<CloudPanel {...f} />) })
+    expect(screen.getByText(zh.taskQueued)).toBeTruthy()
+    expect(screen.getByText(/已等待 57 秒/)).toBeTruthy()
+    current = { ...queuedTask, observedAt: '2026-12-11T09:01:02Z' }
+    await poll()
+    expect(screen.getByText(/已等待 1 分 2 秒/)).toBeTruthy()
+    current = running
+    await poll()
+    expect(screen.getByText(zh.eventRunning)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: zh.cancel }))
+    expect(screen.getByRole('button', { name: zh.taskCancelling }).hasAttribute('disabled')).toBe(true)
+    expect(api).toHaveBeenCalledWith({ method: 'POST', epoch: 8, body: null, idempotencyKey: null,
+      path: history + '/' + queuedTask.id + '/cancel' })
+    await act(async () => { receipt.resolve({ ...running, cancelRequested: true }) })
+    await poll()
+    expect(screen.getByText(zh.chatCancelling)).toBeTruthy()
+    expect(screen.queryByText(zh.chatCancelled)).toBeNull()
+    expect(screen.getByRole('button', { name: zh.cancel }).hasAttribute('disabled')).toBe(true)
+    current = { ...running, state: 'cancelled', cancelRequested: true, finishedAt: '2026-12-11T09:02:30Z' }
+    await poll()
+    expect(screen.getByText(zh.chatCancelled)).toBeTruthy()
+    expect(screen.getByText(/排队用时 1 分 4 秒/)).toBeTruthy()
+    expect(screen.queryByText(zh.chatCancelling)).toBeNull()
+    expect(screen.queryByRole('button', { name: zh.cancel })).toBeNull()
+    expect(api.mock.calls.filter(([r]) => r.method === 'POST')).toHaveLength(1)
+  })
+
+  it('lets a read-only member select a previous sandbox without offering cancellation or displaying results', async () => {
+    const f = taskPanel('read')
+    vi.mocked(f.call).mockImplementation(async (req) => {
+      if (req.path.endsWith('/runtimes')) return { resources: [{ id: taskRuntime }] }
+      if (req.path === history + '?limit=20') return { items: [{ ...queuedTask, result: { text: 'private-output' } }], nextCursor: null }
+      return []
+    })
+    render(<CloudPanel {...f} />)
+    await screen.findByRole('option', { name: taskRuntime })
+    fireEvent.change(screen.getByRole('combobox', { name: zh.runtime }), { target: { value: taskRuntime } })
+    await screen.findByText(zh.taskQueued)
+    expect(screen.queryByRole('button', { name: zh.cancel })).toBeNull()
+    expect(screen.queryByText(/private-output/)).toBeNull()
+    expect(vi.mocked(f.call).mock.calls.every(([r]) => r.method === 'GET')).toBe(true)
+  })
+
+  it.each(['lost', 'wrong id'])('checks the original page after a %s cancellation reply without repeating the POST', async (scenario) => {
+    vi.useFakeTimers()
+    const f = props('cloud')
+    f.viewActions.tenant('t'); f.viewActions.workspace('w'); f.viewActions.section('tasks'); f.viewActions.resource('runtime', taskRuntime)
+    let current: CloudValue = queuedTask
+    const api = vi.mocked(f.call).mockImplementation(async (req) => {
+      if (req.method === 'POST') {
+        if (scenario === 'lost') throw Error('offline')
+        return { ...queuedTask, id: randomUUID(), state: 'cancelled' }
+      }
+      if (req.path === history + '?limit=20') return { items: [], nextCursor: 'older' }
+      if (req.path === history + '?limit=20&cursor=older') return { items: [current], nextCursor: null }
+      return []
+    })
+    await act(async () => { render(<CloudPanel {...f} />) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: zh.nextPage })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: zh.cancel })) })
+    expect(screen.getByText(zh.chatCancelUnconfirmed)).toBeTruthy()
+    expect(screen.queryByText(zh.chatCancelled)).toBeNull()
+    current = { ...queuedTask, cancelRequested: true, state: 'cancelled', finishedAt: '2026-12-11T09:01:05Z' }
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(screen.getByText(zh.chatCancelled)).toBeTruthy()
+    expect(screen.getByText(/排队用时 1 分 5 秒/)).toBeTruthy()
+    expect(screen.queryByText(zh.chatCancelUnconfirmed)).toBeNull()
+    expect(api.mock.calls.filter(([r]) => r.method === 'POST')).toHaveLength(1)
+    const count = api.mock.calls.length
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(api.mock.calls).toHaveLength(count)
+  })
+
   it('opens the permitted Plat catalogs without exposing unsupported desktop, storage or admin actions', async () => {
     const f = props('cloud')
     const host: CloudSnapshot = { mode: 'cloud', epoch: 8, serverUrl: 'http://127.0.0.1:17840', authorizationUrl: null,

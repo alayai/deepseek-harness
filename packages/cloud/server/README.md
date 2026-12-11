@@ -77,6 +77,8 @@ Enter the API origin without `/api/v1` or an identity-provider path. The default
 
 When the server advertises Workspace access reports, choosing a tenant loads its workspaces. A viewer can inspect Bots and models. Editors can use private sandboxes and conversations. Workspace admins can also save model credentials and create Bots. Tenant management rights alone do not give access to workspace content. The panel hides actions the server explicitly disables, such as adding another sandbox, publishing to RustFS, or opening a private desktop.
 
+On servers that return a workspace default in the model catalog, admins can select a saved model in **Settings** and choose **Test connection** or **Set as workspace default**. Testing sends one provider request and may incur a charge. New conversations preselect the workspace default. Editors can choose another model before creating a conversation. Existing conversations keep their original binding.
+
 -----
 
 <a id="understand-the-implementation"></a>

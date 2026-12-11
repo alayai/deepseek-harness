@@ -1,11 +1,15 @@
 /** Cloud UI copy, separate from DeepSeek platform login. */
 export const en = {
+  chatWorkerUnavailable: 'Cloud execution is temporarily unavailable. Send your message again when the Worker is ready.',
   botDraftCreate: 'Create', botDraftCancel: 'Cancel', botDraftClose: 'Close', botDraftCreating: 'Creating…', botDraftName: 'New Bot',
   botNameExample: 'e.g. Release assistant', botRoleExample: 'Optional · What does this Bot do?', botInstructionsExample: 'Optional · How should this Bot work?', botCreateFailed: 'Creation could not be confirmed. Check your connection and try again.',
   continueSession: 'Continue a conversation', newConversationSetup: 'Start a new conversation', noConversationsYet: 'No conversations in this workspace yet.',
   refreshBotList: 'Refresh Bot list', toggleBotSidebar: 'Toggle Bot sidebar', botDirectoryFailed: 'Could not load cloud Bots. Refresh the list to try again.', noCloudBots: 'No active Bots in this workspace.',
   chatHistoryWindow: 'Showing the most recent part of this conversation.',
   taskLatest: 'Refresh latest tasks', taskHistoryFailed: 'Could not read task history. Refresh to try again.',
+  taskQueued: 'Queued', taskRunning: 'Running', taskCompleted: 'Completed', taskFailed: 'Failed', taskCancelled: 'Cancelled', taskTimedOut: 'Timed out', taskUnknown: 'Outcome unknown. Ask an administrator to check this task.',
+  taskWaiting: 'Waiting for', taskWaited: 'Queue time:', taskUnderSecond: 'less than 1 s', taskMinutes: ' min', taskSeconds: ' s',
+  taskCancelling: 'Requesting cancellation…',
   workspaceModels: 'Workspace models', manageModels: 'Manage cloud models', noWorkspaceModels: 'No models are configured in this workspace.',
   savedModel: 'Saved model', defaultModel: 'Workspace default', makeDefault: 'Set as workspace default',
   defaultHint: 'The default is preselected for new conversations. Existing conversations keep their model.',
@@ -142,8 +146,12 @@ export const en = {
 export type CloudKey = keyof typeof en
 /** Chinese cloud UI dictionary. */
 export const zh: Record<CloudKey, string> = {
+  chatWorkerUnavailable: '云端执行服务暂不可用。请在 Worker 恢复后重新发送这条消息。',
   chatHistoryWindow: '当前仅显示这段会话最近的记录。',
   taskLatest: '刷新最近任务', taskHistoryFailed: '未能读取任务历史，请刷新重试。',
+  taskQueued: '排队中', taskRunning: '执行中', taskCompleted: '已完成', taskFailed: '失败', taskCancelled: '已取消', taskTimedOut: '已超时', taskUnknown: '结果未知，请联系管理员核对这项任务。',
+  taskWaiting: '已等待', taskWaited: '排队用时', taskUnderSecond: '不到 1 秒', taskMinutes: ' 分', taskSeconds: ' 秒',
+  taskCancelling: '正在请求取消…',
   botDraftCreate: '创建', botDraftCancel: '取消', botDraftClose: '关闭', botDraftCreating: '正在创建…', botDraftName: '新 Bot',
   botNameExample: '例如：发布助手', botRoleExample: '选填，例如：项目协调员', botInstructionsExample: '选填，描述你希望 Bot 如何工作', botCreateFailed: '暂时无法确认创建结果，请检查连接后重试。',
   continueSession: '继续会话', newConversationSetup: '发起新会话', noConversationsYet: '这个工作空间还没有会话。',

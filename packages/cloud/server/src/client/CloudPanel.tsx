@@ -385,6 +385,13 @@ export function CloudPanel({
     setBots(result.map(item => ({ id: item.id, displayName: item.name, name: `${item.name} · ${t('bindingRevision')} ${item.latestRevision}`, runtimeId: '', revision: item.latestRevision })))
   }
   useEffect(() => {
+    if (section !== 'tasks' || !readable || snapshot.mode !== 'cloud' || !tenant || !workspace) return
+    let live = true
+    void request(base + '/runtimes').then((value) => { if (live) setRuntimes(rows(value)) })
+      .catch(() => { if (live) { setRuntimes(undefined); setFailed(true) } })
+    return () => { live = false }
+  }, [section, readable, snapshot.mode, snapshot.serverUrl, snapshot.epoch, tenant, workspace, call])
+  useEffect(() => {
     if (section !== 'desktop' || !desktopAvailable || snapshot.mode !== 'cloud' || !tenant || !workspace) return
     let live = true
     const ticket = generation.current
@@ -779,7 +786,7 @@ export function CloudPanel({
         </p>}
         {!!workspace && readable && <>
           {granted && access === 'read' && <p role="status">{t('workspaceReadOnly')}</p>}
-          {renderSection('tasks', t('history'), runtime ? <CloudTaskHistory key={fileScope} t={t} runtime={runtime} base={base} epoch={snapshot.epoch} call={call} /> : <p>{t('runtime')}</p>)}
+          {renderSection('tasks', t('history'), runtime ? <CloudTaskHistory key={fileScope} t={t} runtime={runtime} base={base} epoch={snapshot.epoch} call={call} canCancel={writable} /> : <p>{t('runtime')}</p>)}
           {section !== 'overview' && section !== 'agent' && select(t('runtime'), runtime, setRuntime, runtimes)}
           {writable && renderSection('overview', t('runtime'), <>
             <div className={css.group}>
@@ -1056,7 +1063,7 @@ export function CloudPanel({
           {JSON.stringify({ path: activity.path, idempotencyKey: activity.key }, null, 2)}
         </pre>}
       </section>}
-      {writable && operation !== undefined && <Button variant="outline" disabled={snapshot.mode !== 'cloud'} onClick={task(async (current) => {
+      {writable && section !== 'tasks' && operation !== undefined && <Button variant="outline" disabled={snapshot.mode !== 'cloud'} onClick={task(async (current) => {
         const ticket = desk.generation.current
         const data = await request(`${operation.path}/operations/${operation.id}/cancel`, 'POST')
         if (!current() || ((section === 'desktop' || operation.desktopKind) && ticket !== desk.generation.current)) return
